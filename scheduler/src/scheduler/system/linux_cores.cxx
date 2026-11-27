@@ -298,9 +298,9 @@ ns_System::CoresMonitor::CoresMonitor() : cores_topology_(CoresStats::NbCores())
 ns_System::CoresMonitor::~CoresMonitor() {
 }
 
-ns_System::CoresTopologyView ns_System::CoresMonitor::SystemLoad(std::vector<bool> const* cores_included) const {
+ns_System::CoresTopologyView ns_System::CoresMonitor::SystemView(std::vector<bool> const* cores_included, bool withLoad) const {
   std::vector<CoreStats> cores_values_ratio;
-  {
+  if (withLoad) {
     std::lock_guard<std::mutex> lock(lock_);
     cores_values_ratio = cores_ratio_infos_;
   }
@@ -312,17 +312,22 @@ ns_System::CoresTopologyView ns_System::CoresMonitor::SystemLoad(std::vector<boo
       double cpuLoad = 0;
       size_t nbLoad = 0;
       for(size_t i=0; i<coresInfos.size(); ++i) {
-        if (coresInfos[i].id < cores_values_ratio.size()) {
-          CoreStats& coreStats = cores_values_ratio[coresInfos[i].id];
-          if (coreStats.id_ != -1) {
-            double load = 1.0 - coreStats.values_[CoreStats::IDLE_INDEX];
-            coresInfos[i].load = load;
-            cpuLoad += load;
-            ++nbLoad;
-
-            nodeLoad += load;
-            ++nbNodeLoad;
+        bool haveValue = !withLoad;
+        double load = 0.0;
+        if (withLoad && (coresInfos[i].id < cores_values_ratio.size())) {
+          CoreStats const& coreStats = cores_values_ratio[coresInfos[i].id];
+          haveValue = coreStats.id_ != -1;
+          if (haveValue) {
+            load = 1.0 - coreStats.values_[CoreStats::IDLE_INDEX];
           }
+        }
+        if (haveValue) {
+          coresInfos[i].load = load;
+          cpuLoad += load;
+          ++nbLoad;
+
+          nodeLoad += load;
+          ++nbNodeLoad;
         }
         if ((i % threadCount.first) == (threadCount.first - 1)) {
           if (nbLoad > 0) {

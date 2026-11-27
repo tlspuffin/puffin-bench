@@ -306,7 +306,7 @@ int main() {
     std::vector<bool> const mask = Pool(6, { { 1, 4 } });
     Check("as read, cores not measured (InfiniteLoad): out of a restricted view",
         NbCores(View(topology.Nodes(), &mask)) == 0);
-    // measured (as CoresMonitor::SystemLoad does), they are kept
+    // measured (as CoresMonitor::SystemView does), they are kept
     std::vector<View::sNumaInfos> measured = topology.Nodes();
     for (auto& node : measured) {
       node.load = 0.0;

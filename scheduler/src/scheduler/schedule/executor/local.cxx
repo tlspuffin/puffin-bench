@@ -307,7 +307,7 @@ ns_Executor::Local::~Local() {
   }
   uint64_t nbCores = step->nb_cores_;
   if (smtMode != ns_Schedule::SMT::Mode::Any) {
-    std::pair<uint64_t, std::vector<std::vector<uint64_t>>> cores = SuggestCores(*step, config_.cores_, smtMode);
+    std::pair<uint64_t, std::vector<std::vector<uint64_t>>> cores = SuggestCores(*step, config_.cores_, false, smtMode);
     if (cores.first != 0) {
       nbCores = cores.first;
     } else {
@@ -477,7 +477,7 @@ std::list<ns_Schedule::Step*> ns_Executor::Local::FindRunnableSteps(
         !((memoryRequired > 0) && (memoryRequired > freeMemory));
     uint64_t nbCoresRequired = 0;
     if (placed) {
-      auto [nbCoresUsed, cpus] = SuggestCores(*step, freeMap, step->request_smt_mode_);
+      auto [nbCoresUsed, cpus] = SuggestCores(*step, freeMap, true, step->request_smt_mode_);
       nbCoresRequired = nbCoresUsed;
       placed = (nbCoresRequired <= nbCoresFree) && (!cpus.empty());
       if (placed) {
@@ -1624,9 +1624,9 @@ void ns_Executor::Local::EndRun(ns_Schedule::Step& step, LocalData* localData, b
 }
 
 std::pair<uint64_t, std::vector<std::vector<uint64_t>>> ns_Executor::Local::SuggestCores(ns_Schedule::Step const& step, 
-    std::vector<bool> const& coresState, ns_Schedule::SMT::Mode mode) const {
+    std::vector<bool> const& coresState, bool withLoad, ns_Schedule::SMT::Mode mode) const {
   try {
-    return ChooseCores(os_.Cores().SystemLoad(&coresState), step.nb_cores_, mode);
+    return ChooseCores(os_.Cores().SystemView(&coresState, withLoad), step.nb_cores_, mode);
   } catch(std::runtime_error const& e) {
     LOGE << "Fatal error SuggestCores for step: " << step.ID() << " : " << e.what() << Log::Flags::End;
     return {};
@@ -1641,12 +1641,12 @@ std::pair<std::vector<uint64_t>, std::vector<uint64_t>> ns_Executor::Local::Assi
   if (mode == ns_Schedule::SMT::Mode::UnSet) {
     return {};
   }
-  std::pair<uint64_t, std::vector<std::vector<uint64_t>>> allocated = SuggestCores(step, coresFree_, mode);
+  std::pair<uint64_t, std::vector<std::vector<uint64_t>>> allocated = SuggestCores(step, coresFree_, true, mode);
   uint64_t& nbCores = allocated.first;
   std::vector<std::vector<uint64_t>>& cpus = allocated.second;
   if ((nbCores == 0) && (step.request_smt_mode_ != ns_Schedule::SMT::Mode::Any)) {
     mode = ns_Schedule::SMT::Mode::Any;
-    auto const& [nbCoresAny, cpusAny] = SuggestCores(step, coresFree_, mode);
+    auto const& [nbCoresAny, cpusAny] = SuggestCores(step, coresFree_, true, mode);
     LOGW << "Step " << step.ID() << ": no " << step.nb_cores_ << " cores on whole CPU (" <<
           ns_Schedule::SMT::Label(step.request_smt_mode_) << "), logical cores instead" << Log::Flags::End;
     nbCores = nbCoresAny;
@@ -2081,161 +2081,136 @@ inline uint64_t ns_Executor::Local::EstimatedFinishTime(ns_Schedule::Step const*
   return step->estimatedStartTime_ + ns_Schedule::DurationHistory::Instance().Estimate(*step);
 }
 
+namespace {
+enum class CorePool {
+  CPUsFull, CoresFull, Cores, Cores1Full, CoresSMTFull
+};
+}
+
+template<typename Iterator>
+static uint32_t ExtractCoresFrom(uint32_t resourcesWanted, 
+    Iterator resourcesBegin, Iterator resourcesEnd, CorePool pool, 
+    std::vector<std::tuple<uint64_t, uint64_t, CorePool>>& selectedNodes) {
+  uint32_t resourcesAllocated = 0;
+  for (auto it = resourcesBegin; it != resourcesEnd; ++it) {
+    for (auto const& nodeID: it->second) {
+      uint32_t allocating = std::min(it->first, resourcesWanted - resourcesAllocated);
+      resourcesAllocated += allocating;
+      selectedNodes.emplace_back(nodeID, allocating, pool);
+      if (resourcesAllocated >= resourcesWanted) {
+        return resourcesAllocated;
+      }
+    }
+  }
+  return resourcesAllocated;
+}
+
+static void ExtractFullCPUFrom(uint32_t resourcesWanted, 
+    std::map<uint32_t, std::vector<uint32_t>> const& resources, CorePool pool, 
+    std::vector<std::tuple<uint64_t, uint64_t, CorePool>>& selectedNodes) {
+  for (auto const& [nbFree, nodes]: resources) {
+    if (nbFree >= resourcesWanted) {
+      selectedNodes.emplace_back(nodes.front(), resourcesWanted, pool);
+      return;
+    }
+  }
+  if (ExtractCoresFrom(resourcesWanted, resources.rbegin(), resources.rend(), pool, selectedNodes) < resourcesWanted) {
+    selectedNodes.clear();
+  }
+}
+
 std::pair<uint64_t, std::vector<std::vector<uint64_t>>> ns_Executor::Local::ChooseCores(
       ns_System::CoresTopologyView const& coresLoad, uint32_t resourcesWanted, ns_Schedule::SMT::Mode smtMode) {
 
-  std::map<uint32_t, std::vector<uint32_t>> countsCPUFull;
-  std::map<uint32_t, std::vector<uint32_t>> countsCoresFull;
-  std::map<uint32_t, std::vector<uint32_t>> countsCore;
-  std::map<uint32_t, std::vector<uint32_t>> countsCores1Full;
-  std::map<uint32_t, std::vector<uint32_t>> countsCores2AndMoreFull;
-  for(auto const& node: coresLoad.nodes_) {
-    uint32_t nbCPUFull = 0;
-    uint32_t nbCoreFull = 0;
-    uint32_t nbCore = 0;
-    uint32_t nbCore1Full = 0;
-    uint32_t nbCore2AndMoreFull = 0;
-    for(auto const& [counts, coresInfos] : node.cores) {
-      if (counts.first == counts.second) {
-        uint32_t nbCPU = coresInfos.size() / counts.second;
-        nbCoreFull += coresInfos.size();
-        nbCPUFull += nbCPU;
-        if (counts.first == 1) {
-          nbCore1Full += coresInfos.size();
-        } else {
-          nbCore2AndMoreFull += coresInfos.size();
-        }
-      } else {
-        nbCore += coresInfos.size();
-      }
-    }
-    if (nbCoreFull > 0) {
-      countsCoresFull[nbCoreFull].push_back(node.id);
-      countsCPUFull[nbCPUFull].push_back(node.id);
-      if (nbCore1Full > 0) {
-        countsCores1Full[nbCore1Full].push_back(node.id);
-      }
-      if (nbCore2AndMoreFull > 0) {
-        countsCores2AndMoreFull[nbCore2AndMoreFull].push_back(node.id);
-      }
-    }
-    if (nbCore > 0) {
-      countsCore[nbCore].push_back(node.id);
-    }
-  }
-
-  std::vector<std::tuple<uint64_t, uint64_t, void*>> selectedNodes;
+  std::vector<std::tuple<uint64_t, uint64_t, CorePool>> selectedNodes;
 
   switch(smtMode) {
+    case ns_Schedule::SMT::Mode::UnSet:
+      throw std::runtime_error("SMT is unset, aborting cores search");
+      break;
     case ns_Schedule::SMT::Mode::One: {
-      uint32_t resourcesAllocated = 0;
-      for (auto const& [nbFree, nodes]: countsCPUFull) {
-        if (nbFree >= resourcesWanted) {
-          resourcesAllocated = resourcesWanted;
-          selectedNodes.emplace_back(nodes.front(), resourcesWanted, &countsCPUFull);
-          break;
-        }
-      }
-      if (resourcesAllocated == 0) {
-        for (auto it = countsCPUFull.rbegin(); it != countsCPUFull.rend(); ++it) {
-          for (auto const& nodeID: it->second) {
-            uint32_t allocating = std::min(it->first, resourcesWanted - resourcesAllocated);
-            resourcesAllocated += allocating;
-            selectedNodes.emplace_back(nodeID, allocating, &countsCPUFull);
-            if (resourcesAllocated >= resourcesWanted) {
-              break;
-            }
-          }
-          if (resourcesAllocated >= resourcesWanted) {
-            break;
+      std::map<uint32_t, std::vector<uint32_t>> countsCPUFull;
+      for(auto const& node: coresLoad.nodes_) {
+        uint32_t nbCPUFull = 0;
+        for(auto const& [counts, coresInfos] : node.cores) {
+          if (counts.first == counts.second) {
+            uint32_t nbCPU = coresInfos.size() / counts.second;
+            nbCPUFull += nbCPU;
           }
         }
+        if (nbCPUFull > 0) {
+          countsCPUFull[nbCPUFull].push_back(node.id);
+        }
       }
-      if (resourcesAllocated != resourcesWanted) {
-        selectedNodes.clear();
-      }
+      ExtractFullCPUFrom(resourcesWanted, countsCPUFull, CorePool::CPUsFull, selectedNodes);
+      break;
     }
-    break;
     case ns_Schedule::SMT::Mode::Whole: {
-      uint32_t resourcesAllocated = 0;
-      for (auto const& [nbFree, nodes]: countsCoresFull) {
-        if (nbFree >= resourcesWanted) {
-          resourcesAllocated = resourcesWanted;
-          selectedNodes.emplace_back(nodes.front(), resourcesWanted, &countsCoresFull);
-          break;
-        }
-      }
-      if (resourcesAllocated == 0) {
-        for (auto it = countsCoresFull.rbegin(); it != countsCoresFull.rend(); ++it) {
-          for (auto const& nodeID: it->second) {
-            uint32_t allocating = std::min(it->first, resourcesWanted - resourcesAllocated);
-            resourcesAllocated += allocating;
-            selectedNodes.emplace_back(nodeID, allocating, &countsCoresFull);
-            if (resourcesAllocated >= resourcesWanted) {
-              break;
-            }
-          }
-          if (resourcesAllocated >= resourcesWanted) {
-            break;
+      std::map<uint32_t, std::vector<uint32_t>> countsCoresFull;
+      for(auto const& node: coresLoad.nodes_) {
+        uint32_t nbCoreFull = 0;
+        for(auto const& [counts, coresInfos] : node.cores) {
+          if (counts.first == counts.second) {
+            nbCoreFull += coresInfos.size();
           }
         }
+        if (nbCoreFull > 0) {
+          countsCoresFull[nbCoreFull].push_back(node.id);
+        }
       }
-      if (resourcesAllocated != resourcesWanted) {
-        selectedNodes.clear();
-      }
+      ExtractFullCPUFrom(resourcesWanted, countsCoresFull, CorePool::CoresFull, selectedNodes);
+      break;
     }
-    break;
     case ns_Schedule::SMT::Mode::Any: {
+      std::map<uint32_t, std::vector<uint32_t>> countsCore;
+      std::map<uint32_t, std::vector<uint32_t>> countsCores1Full;
+      std::map<uint32_t, std::vector<uint32_t>> countsCoresSMTFull;
+      for(auto const& node: coresLoad.nodes_) {
+        uint32_t nbCore = 0;
+        uint32_t nbCore1Full = 0;
+        uint32_t nbCore2AndMoreFull = 0;
+        for(auto const& [counts, coresInfos] : node.cores) {
+          if (counts.first == counts.second) {
+            if (counts.first == 1) {
+              nbCore1Full += coresInfos.size();
+            } else {
+              nbCore2AndMoreFull += coresInfos.size();
+            }
+          } else {
+            nbCore += coresInfos.size();
+          }
+        }
+        if (nbCore1Full > 0) {
+           countsCores1Full[nbCore1Full].push_back(node.id);
+        }
+         if (nbCore2AndMoreFull > 0) {
+           countsCoresSMTFull[nbCore2AndMoreFull].push_back(node.id);
+        }
+        if (nbCore > 0) {
+          countsCore[nbCore].push_back(node.id);
+        }
+      }
+
       uint32_t resourcesAllocated = 0;
-      for (auto it = countsCore.rbegin(); it != countsCore.rend(); ++it) {
-        for (auto const& nodeID: it->second) {
-          uint32_t allocating = std::min(it->first, resourcesWanted - resourcesAllocated);
-          resourcesAllocated += allocating;
-          selectedNodes.emplace_back(nodeID, allocating, &countsCore);
-          if (resourcesAllocated >= resourcesWanted) {
-            break;
-          }
-        }
-        if (resourcesAllocated >= resourcesWanted) {
-          break;
-        }
+      resourcesAllocated += ExtractCoresFrom(resourcesWanted, 
+          countsCore.rbegin(), countsCore.rend(), CorePool::Cores, selectedNodes);
+      if (resourcesAllocated == resourcesWanted) {
+        break;
       }
-      if (resourcesAllocated != resourcesWanted) {
-        for (auto const& [nbFree, nodes]: countsCores1Full) {
-          for (auto const& nodeID: nodes) {
-            uint32_t allocating = std::min(nbFree, resourcesWanted - resourcesAllocated);
-            resourcesAllocated += allocating;
-            selectedNodes.emplace_back(nodeID, allocating, &countsCores1Full);
-            if (resourcesAllocated >= resourcesWanted) {
-              break;
-            }
-          }
-          if (resourcesAllocated >= resourcesWanted) {
-            break;
-          }
-        }
+      resourcesAllocated += ExtractCoresFrom(resourcesWanted - resourcesAllocated, 
+          countsCores1Full.begin(), countsCores1Full.end(), CorePool::Cores1Full, selectedNodes);
+      if (resourcesAllocated == resourcesWanted) {
+        break;
       }
-      if (resourcesAllocated != resourcesWanted) {
-        for (auto const& [nbFree, nodes]: countsCores2AndMoreFull) {
-          for (auto const& nodeID: nodes) {
-            uint32_t allocating = std::min(nbFree, resourcesWanted - resourcesAllocated);
-            resourcesAllocated += allocating;
-            selectedNodes.emplace_back(nodeID, allocating, &countsCores2AndMoreFull);
-            if (resourcesAllocated >= resourcesWanted) {
-              break;
-            }
-          }
-          if (resourcesAllocated >= resourcesWanted) {
-            break;
-          }
-        }
-      }
+      resourcesAllocated += ExtractCoresFrom(resourcesWanted - resourcesAllocated, 
+          countsCoresSMTFull.begin(), countsCoresSMTFull.end(), 
+          CorePool::CoresSMTFull, selectedNodes);
       if (resourcesAllocated != resourcesWanted) {
         selectedNodes.clear();
       }
+      break;
     }
   }
-
   if (selectedNodes.empty()) {
     return {};
   }
@@ -2251,105 +2226,77 @@ std::pair<uint64_t, std::vector<std::vector<uint64_t>>> ns_Executor::Local::Choo
       }
     }
     if (currentNode == nullptr) {
-      throw std::runtime_error("currentNode is NULL, abording cores search");
+      throw std::runtime_error("currentNode is NULL, aborting cores search");
     }
 
-    if (src == &countsCPUFull) {
-      for(auto const& [threadsCount, coresInfo]: currentNode->cores) {
-        uint32_t nbThread = threadsCount.first;
-        if (nbThread != threadsCount.second) {
-          continue;
-        }
-        size_t maxElt = std::min(nbElt * nbThread, coresInfo.size());
-        nbElt -= maxElt / nbThread;
-        for(size_t i=0; i<maxElt; i+=nbThread) {
-          std::vector<uint64_t> cpuCoresID;
-          for(size_t j=0; j<nbThread; j++) {
-            cpuCoresID.push_back(coresInfo[i+j].id);
-            ++nbCores;
-          }
-          coresID.push_back(cpuCoresID);
-        }
-        if (nbElt == 0) {
-          break;
-        }
-      }
-    } else if (src == &countsCoresFull) {
-      for(auto it = currentNode->cores.rbegin(); it != currentNode->cores.rend(); ++it) {
-        auto const& [threadsCount, coresInfo] = *it;
-        uint32_t nbThread = threadsCount.first;
-        if (nbThread != threadsCount.second) {
+    bool (*Test)(std::pair<uint32_t, uint32_t> threadsCount) = nullptr;
+    switch(src) {
+      case CorePool::CPUsFull:
+        for(auto const& [threadsCount, coresInfo]: currentNode->cores) {
+          uint32_t nbThread = threadsCount.first;
+          if (nbThread != threadsCount.second) {
             continue;
-        }
-        size_t maxElt = std::min(nbElt, coresInfo.size());
-        nbElt -= maxElt;
-        if ((maxElt < coresInfo.size()) && ((maxElt % nbThread) != 0)) {
-          maxElt = ((maxElt / nbThread) + 1) * nbThread;
-        }
-        for(size_t i=0; i<maxElt; i+=nbThread) {
-          std::vector<uint64_t> cpuCoresID;
-          for(size_t j=0; j<nbThread; j++) {
-            cpuCoresID.push_back(coresInfo[i+j].id);
-            ++nbCores;
           }
-          coresID.push_back(cpuCoresID);
+          size_t maxElt = std::min(nbElt * nbThread, coresInfo.size());
+          nbElt -= maxElt / nbThread;
+          for(size_t i=0; i<maxElt; i+=nbThread) {
+            std::vector<uint64_t> cpuCoresID;
+            for(size_t j=0; j<nbThread; j++) {
+              cpuCoresID.push_back(coresInfo[i+j].id);
+              ++nbCores;
+            }
+            coresID.push_back(cpuCoresID);
+          }
+          if (nbElt == 0) {
+            break;
+          }
         }
-        if (nbElt == 0) {
-          break;
+        break;
+      case CorePool::CoresFull:
+        for(auto it = currentNode->cores.rbegin(); it != currentNode->cores.rend(); ++it) {
+          auto const& [threadsCount, coresInfo] = *it;
+          uint32_t nbThread = threadsCount.first;
+          if (nbThread != threadsCount.second) {
+            continue;
+          }
+          size_t maxElt = std::min(nbElt, coresInfo.size());
+          nbElt -= maxElt;
+          if ((maxElt < coresInfo.size()) && ((maxElt % nbThread) != 0)) {
+            maxElt = ((maxElt / nbThread) + 1) * nbThread;
+          }
+          for(size_t i=0; i<maxElt; i+=nbThread) {
+            std::vector<uint64_t> cpuCoresID;
+            for(size_t j=0; j<nbThread; j++) {
+              cpuCoresID.push_back(coresInfo[i+j].id);
+              ++nbCores;
+            }
+            coresID.push_back(cpuCoresID);
+          }
+          if (nbElt == 0) {
+            break;
+          }
         }
-      }
-    } else if (src == &countsCore) {
+        break;
+      case CorePool::Cores:
+        Test = [](std::pair<uint32_t, uint32_t> threadsCount) -> bool {
+          return threadsCount.first == threadsCount.second;
+        };
+        break;
+      case CorePool::Cores1Full:
+        Test = [](std::pair<uint32_t, uint32_t> threadsCount) -> bool {
+          return (threadsCount.first != 1) || (threadsCount.first != threadsCount.second);
+        };
+        break;
+      case CorePool::CoresSMTFull:
+        Test = [](std::pair<uint32_t, uint32_t> threadsCount) -> bool {
+          return (threadsCount.first == 1) || (threadsCount.first != threadsCount.second);
+        };
+        break;
+    }
+    if (Test != nullptr) {
       for(auto const& [threadsCount, coresInfo]: currentNode->cores) {
         uint32_t nbThread = threadsCount.second;
-        if (threadsCount.first == nbThread) {
-            continue;
-        }
-        size_t maxElt = std::min(nbElt, coresInfo.size());
-        nbElt -= maxElt;
-        std::vector<uint64_t> cpuCoresID;
-        for(size_t i=0; i<maxElt; ++i) {
-          if ((i>0) && ((i%nbThread) == 0)) {
-            coresID.push_back(cpuCoresID);
-            cpuCoresID.clear();
-          }
-          cpuCoresID.push_back(coresInfo[i].id);
-          ++nbCores;
-        }
-        if (!cpuCoresID.empty()) {
-          coresID.push_back(cpuCoresID);
-        }
-        if (nbElt == 0) {
-          break;
-        }
-      }
-    } else if (src == &countsCores1Full) {
-      for(auto const& [threadsCount, coresInfo]: currentNode->cores) {
-        uint32_t nbThread = threadsCount.first;
-        if ((nbThread != 1) || (nbThread != threadsCount.second)) {
-            continue;
-        }
-        size_t maxElt = std::min(nbElt, coresInfo.size());
-        nbElt -= maxElt;
-        std::vector<uint64_t> cpuCoresID;
-        for(size_t i=0; i<maxElt; ++i) {
-          if ((i>0) && ((i%nbThread) == 0)) {
-            coresID.push_back(cpuCoresID);
-            cpuCoresID.clear();
-          }
-          cpuCoresID.push_back(coresInfo[i].id);
-          ++nbCores;
-        }
-        if (!cpuCoresID.empty()) {
-          coresID.push_back(cpuCoresID);
-        }
-        if (nbElt == 0) {
-          break;
-        }
-      }
-    } else if (src == &countsCores2AndMoreFull) {
-      for(auto const& [threadsCount, coresInfo]: currentNode->cores) {
-        uint32_t nbThread = threadsCount.first;
-        if ((nbThread == 1) || (nbThread != threadsCount.second)) {
+        if (Test(threadsCount)) {
             continue;
         }
         size_t maxElt = std::min(nbElt, coresInfo.size());

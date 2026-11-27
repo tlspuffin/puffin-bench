@@ -81,7 +81,7 @@ public:
   uint64_t NbCPU() const;
   uint64_t NbThreadPerCore() const;
 
-  CoresTopologyView SystemLoad(std::vector<bool> const* cores_included) const;
+  CoresTopologyView SystemView(std::vector<bool> const* cores_included, bool withLoad) const;
   void CoresValuesRatio(CoreStats& global, std::vector<CoreStats>& perCores);
 
   void Init();

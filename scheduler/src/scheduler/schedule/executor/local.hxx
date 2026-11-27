@@ -148,7 +148,7 @@ private:
   // the CPUs of a step: whole physical cores (smt pairs, one) or logical CPUs (any), in coresFree_ order
   // (mode: the one asked, set to any when whole physical cores could not be found)
   std::pair<uint64_t, std::vector<std::vector<uint64_t>>> SuggestCores(ns_Schedule::Step const& step, 
-      std::vector<bool> const& coresState, ns_Schedule::SMT::Mode mode) const;
+      std::vector<bool> const& coresState, bool withLoad, ns_Schedule::SMT::Mode mode) const;
   std::pair<std::vector<uint64_t>, std::vector<uint64_t>> AssignCores(
       ns_Schedule::Step const& step, ns_Schedule::SMT::Mode& mode);
   void ReAssignCores(std::vector<uint64_t> const& cores);

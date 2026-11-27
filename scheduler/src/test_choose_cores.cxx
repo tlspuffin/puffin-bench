@@ -1,8 +1,9 @@
 // Checks of the choice of the CPUs of a step (ns_Executor::Local::ChooseCores) on the layouts of cassis, pesto and
 // cacio: whole physical cores (whole/pairs, one), best fit on one NUMA node, several nodes the largest first, the load
 // as tie-break, any (holes first); and, on random sequences of steps, the same CPUs as the allocation of PR 13
-// (AllocatePhysicalCores, kept below as the reference) when every load is equal. Exit status 0 when every check
-// passes. Built with BUILD_TESTSUITS (ChooseCores reachable from a derived class).
+// (AllocatePhysicalCores, kept below as the reference) when every load is equal; and, in every mode with random loads
+// on uniform and hybrid machines, the same groups as a frozen copy of ChooseCores (the safety net of its refactoring).
+// Exit status 0 when every check passes. Built with BUILD_TESTSUITS (ChooseCores reachable from a derived class).
 #include "scheduler/schedule/executor/local.hxx"
 #include <algorithm>
 #include <cstdint>
@@ -41,7 +42,7 @@ struct Machine {
   uint64_t Core(uint64_t cpu) const { return cpu % (nbCpus / 2); }
   uint64_t Node(uint64_t cpu) const { return nodeOf(Core(cpu)); }
 
-  // the view SystemLoad gives for the free CPUs (mask), every CPU measured with the load of loads (0 when absent)
+  // the view SystemView gives for the free CPUs (mask), every CPU measured with the load of loads (0 when absent)
   View ViewOf(std::vector<bool> const& mask, std::map<uint64_t, double> const& loads = {}) const {
     auto load = [&](uint64_t cpu) { auto it = loads.find(cpu); return (it == loads.end()) ? 0.0 : it->second; };
     std::vector<View::sNumaInfos> nodes;
@@ -219,6 +220,311 @@ bool AllocatePhysicalCores(CpuTopology const& topology, std::vector<bool> const&
 
 }  // namespace pr13
 
+// ------------------------------------------------------------------------------------------------------------------
+// ChooseCores as of commit "Scheduler: the cores of a step chosen in one place", copied verbatim: the reference that
+// keeps any (and the rest) unchanged while ChooseCores is refactored. Remove once the refactoring is merged.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wswitch"
+namespace frozen {
+
+std::pair<uint64_t, std::vector<std::vector<uint64_t>>> ChooseCores(
+      ns_System::CoresTopologyView const& coresLoad, uint32_t resourcesWanted, ns_Schedule::SMT::Mode smtMode) {
+
+  std::map<uint32_t, std::vector<uint32_t>> countsCPUFull;
+  std::map<uint32_t, std::vector<uint32_t>> countsCoresFull;
+  std::map<uint32_t, std::vector<uint32_t>> countsCore;
+  std::map<uint32_t, std::vector<uint32_t>> countsCores1Full;
+  std::map<uint32_t, std::vector<uint32_t>> countsCores2AndMoreFull;
+  for(auto const& node: coresLoad.nodes_) {
+    uint32_t nbCPUFull = 0;
+    uint32_t nbCoreFull = 0;
+    uint32_t nbCore = 0;
+    uint32_t nbCore1Full = 0;
+    uint32_t nbCore2AndMoreFull = 0;
+    for(auto const& [counts, coresInfos] : node.cores) {
+      if (counts.first == counts.second) {
+        uint32_t nbCPU = coresInfos.size() / counts.second;
+        nbCoreFull += coresInfos.size();
+        nbCPUFull += nbCPU;
+        if (counts.first == 1) {
+          nbCore1Full += coresInfos.size();
+        } else {
+          nbCore2AndMoreFull += coresInfos.size();
+        }
+      } else {
+        nbCore += coresInfos.size();
+      }
+    }
+    if (nbCoreFull > 0) {
+      countsCoresFull[nbCoreFull].push_back(node.id);
+      countsCPUFull[nbCPUFull].push_back(node.id);
+      if (nbCore1Full > 0) {
+        countsCores1Full[nbCore1Full].push_back(node.id);
+      }
+      if (nbCore2AndMoreFull > 0) {
+        countsCores2AndMoreFull[nbCore2AndMoreFull].push_back(node.id);
+      }
+    }
+    if (nbCore > 0) {
+      countsCore[nbCore].push_back(node.id);
+    }
+  }
+
+  std::vector<std::tuple<uint64_t, uint64_t, void*>> selectedNodes;
+
+  switch(smtMode) {
+    case ns_Schedule::SMT::Mode::One: {
+      uint32_t resourcesAllocated = 0;
+      for (auto const& [nbFree, nodes]: countsCPUFull) {
+        if (nbFree >= resourcesWanted) {
+          resourcesAllocated = resourcesWanted;
+          selectedNodes.emplace_back(nodes.front(), resourcesWanted, &countsCPUFull);
+          break;
+        }
+      }
+      if (resourcesAllocated == 0) {
+        for (auto it = countsCPUFull.rbegin(); it != countsCPUFull.rend(); ++it) {
+          for (auto const& nodeID: it->second) {
+            uint32_t allocating = std::min(it->first, resourcesWanted - resourcesAllocated);
+            resourcesAllocated += allocating;
+            selectedNodes.emplace_back(nodeID, allocating, &countsCPUFull);
+            if (resourcesAllocated >= resourcesWanted) {
+              break;
+            }
+          }
+          if (resourcesAllocated >= resourcesWanted) {
+            break;
+          }
+        }
+      }
+      if (resourcesAllocated != resourcesWanted) {
+        selectedNodes.clear();
+      }
+    }
+    break;
+    case ns_Schedule::SMT::Mode::Whole: {
+      uint32_t resourcesAllocated = 0;
+      for (auto const& [nbFree, nodes]: countsCoresFull) {
+        if (nbFree >= resourcesWanted) {
+          resourcesAllocated = resourcesWanted;
+          selectedNodes.emplace_back(nodes.front(), resourcesWanted, &countsCoresFull);
+          break;
+        }
+      }
+      if (resourcesAllocated == 0) {
+        for (auto it = countsCoresFull.rbegin(); it != countsCoresFull.rend(); ++it) {
+          for (auto const& nodeID: it->second) {
+            uint32_t allocating = std::min(it->first, resourcesWanted - resourcesAllocated);
+            resourcesAllocated += allocating;
+            selectedNodes.emplace_back(nodeID, allocating, &countsCoresFull);
+            if (resourcesAllocated >= resourcesWanted) {
+              break;
+            }
+          }
+          if (resourcesAllocated >= resourcesWanted) {
+            break;
+          }
+        }
+      }
+      if (resourcesAllocated != resourcesWanted) {
+        selectedNodes.clear();
+      }
+    }
+    break;
+    case ns_Schedule::SMT::Mode::Any: {
+      uint32_t resourcesAllocated = 0;
+      for (auto it = countsCore.rbegin(); it != countsCore.rend(); ++it) {
+        for (auto const& nodeID: it->second) {
+          uint32_t allocating = std::min(it->first, resourcesWanted - resourcesAllocated);
+          resourcesAllocated += allocating;
+          selectedNodes.emplace_back(nodeID, allocating, &countsCore);
+          if (resourcesAllocated >= resourcesWanted) {
+            break;
+          }
+        }
+        if (resourcesAllocated >= resourcesWanted) {
+          break;
+        }
+      }
+      if (resourcesAllocated != resourcesWanted) {
+        for (auto const& [nbFree, nodes]: countsCores1Full) {
+          for (auto const& nodeID: nodes) {
+            uint32_t allocating = std::min(nbFree, resourcesWanted - resourcesAllocated);
+            resourcesAllocated += allocating;
+            selectedNodes.emplace_back(nodeID, allocating, &countsCores1Full);
+            if (resourcesAllocated >= resourcesWanted) {
+              break;
+            }
+          }
+          if (resourcesAllocated >= resourcesWanted) {
+            break;
+          }
+        }
+      }
+      if (resourcesAllocated != resourcesWanted) {
+        for (auto const& [nbFree, nodes]: countsCores2AndMoreFull) {
+          for (auto const& nodeID: nodes) {
+            uint32_t allocating = std::min(nbFree, resourcesWanted - resourcesAllocated);
+            resourcesAllocated += allocating;
+            selectedNodes.emplace_back(nodeID, allocating, &countsCores2AndMoreFull);
+            if (resourcesAllocated >= resourcesWanted) {
+              break;
+            }
+          }
+          if (resourcesAllocated >= resourcesWanted) {
+            break;
+          }
+        }
+      }
+      if (resourcesAllocated != resourcesWanted) {
+        selectedNodes.clear();
+      }
+    }
+  }
+
+  if (selectedNodes.empty()) {
+    return {};
+  }
+
+  std::vector<std::vector<uint64_t>> coresID;
+  uint64_t nbCores = 0;
+  for(auto [nodeID, nbElt, src]: selectedNodes) {
+    ns_System::CoresTopologyView::sNumaInfos const* currentNode = nullptr;
+    for(auto const& node: coresLoad.nodes_) {
+      if (node.id == nodeID) {
+        currentNode = &node;
+        break;
+      }
+    }
+    if (currentNode == nullptr) {
+      throw std::runtime_error("currentNode is NULL, abording cores search");
+    }
+
+    if (src == &countsCPUFull) {
+      for(auto const& [threadsCount, coresInfo]: currentNode->cores) {
+        uint32_t nbThread = threadsCount.first;
+        if (nbThread != threadsCount.second) {
+          continue;
+        }
+        size_t maxElt = std::min(nbElt * nbThread, coresInfo.size());
+        nbElt -= maxElt / nbThread;
+        for(size_t i=0; i<maxElt; i+=nbThread) {
+          std::vector<uint64_t> cpuCoresID;
+          for(size_t j=0; j<nbThread; j++) {
+            cpuCoresID.push_back(coresInfo[i+j].id);
+            ++nbCores;
+          }
+          coresID.push_back(cpuCoresID);
+        }
+        if (nbElt == 0) {
+          break;
+        }
+      }
+    } else if (src == &countsCoresFull) {
+      for(auto it = currentNode->cores.rbegin(); it != currentNode->cores.rend(); ++it) {
+        auto const& [threadsCount, coresInfo] = *it;
+        uint32_t nbThread = threadsCount.first;
+        if (nbThread != threadsCount.second) {
+            continue;
+        }
+        size_t maxElt = std::min(nbElt, coresInfo.size());
+        nbElt -= maxElt;
+        if ((maxElt < coresInfo.size()) && ((maxElt % nbThread) != 0)) {
+          maxElt = ((maxElt / nbThread) + 1) * nbThread;
+        }
+        for(size_t i=0; i<maxElt; i+=nbThread) {
+          std::vector<uint64_t> cpuCoresID;
+          for(size_t j=0; j<nbThread; j++) {
+            cpuCoresID.push_back(coresInfo[i+j].id);
+            ++nbCores;
+          }
+          coresID.push_back(cpuCoresID);
+        }
+        if (nbElt == 0) {
+          break;
+        }
+      }
+    } else if (src == &countsCore) {
+      for(auto const& [threadsCount, coresInfo]: currentNode->cores) {
+        uint32_t nbThread = threadsCount.second;
+        if (threadsCount.first == nbThread) {
+            continue;
+        }
+        size_t maxElt = std::min(nbElt, coresInfo.size());
+        nbElt -= maxElt;
+        std::vector<uint64_t> cpuCoresID;
+        for(size_t i=0; i<maxElt; ++i) {
+          if ((i>0) && ((i%nbThread) == 0)) {
+            coresID.push_back(cpuCoresID);
+            cpuCoresID.clear();
+          }
+          cpuCoresID.push_back(coresInfo[i].id);
+          ++nbCores;
+        }
+        if (!cpuCoresID.empty()) {
+          coresID.push_back(cpuCoresID);
+        }
+        if (nbElt == 0) {
+          break;
+        }
+      }
+    } else if (src == &countsCores1Full) {
+      for(auto const& [threadsCount, coresInfo]: currentNode->cores) {
+        uint32_t nbThread = threadsCount.first;
+        if ((nbThread != 1) || (nbThread != threadsCount.second)) {
+            continue;
+        }
+        size_t maxElt = std::min(nbElt, coresInfo.size());
+        nbElt -= maxElt;
+        std::vector<uint64_t> cpuCoresID;
+        for(size_t i=0; i<maxElt; ++i) {
+          if ((i>0) && ((i%nbThread) == 0)) {
+            coresID.push_back(cpuCoresID);
+            cpuCoresID.clear();
+          }
+          cpuCoresID.push_back(coresInfo[i].id);
+          ++nbCores;
+        }
+        if (!cpuCoresID.empty()) {
+          coresID.push_back(cpuCoresID);
+        }
+        if (nbElt == 0) {
+          break;
+        }
+      }
+    } else if (src == &countsCores2AndMoreFull) {
+      for(auto const& [threadsCount, coresInfo]: currentNode->cores) {
+        uint32_t nbThread = threadsCount.first;
+        if ((nbThread == 1) || (nbThread != threadsCount.second)) {
+            continue;
+        }
+        size_t maxElt = std::min(nbElt, coresInfo.size());
+        nbElt -= maxElt;
+        std::vector<uint64_t> cpuCoresID;
+        for(size_t i=0; i<maxElt; ++i) {
+          if ((i>0) && ((i%nbThread) == 0)) {
+            coresID.push_back(cpuCoresID);
+            cpuCoresID.clear();
+          }
+          cpuCoresID.push_back(coresInfo[i].id);
+          ++nbCores;
+        }
+        if (!cpuCoresID.empty()) {
+          coresID.push_back(cpuCoresID);
+        }
+        if (nbElt == 0) {
+          break;
+        }
+      }
+    }
+  }
+
+  return { nbCores, coresID };
+}
+
+}  // namespace frozen
+#pragma GCC diagnostic pop
+
 // Random sequences of steps (whole or one, 1 to maxCores CPUs; some steps end) from the pool: ChooseCores and PR 13
 // on the same free CPUs, all loads equal, must give the same CPUs (given and idle) or both nothing
 void CompareWithPr13(std::string const& name, Machine const& machine, std::vector<bool> const& pool,
@@ -262,6 +568,116 @@ void CompareWithPr13(std::string const& name, Machine const& machine, std::vecto
   }
   Check(name + ": the CPUs of PR 13 on " + std::to_string(compared) + " random steps (" + std::to_string(placed) +
       " placed)", differences == 0);
+}
+
+// Any layout: physical cores (their threads, their NUMA node), uniform or hybrid
+struct Layout {
+  struct Cpu {
+    uint64_t node;
+    std::vector<uint64_t> threads;
+  };
+  std::vector<Cpu> cpus;
+  uint64_t nbThreads = 0;
+
+  static Layout Of(Machine const& machine) {
+    Layout layout;
+    for (uint64_t core = 0; core < machine.nbCpus / 2; ++core) {
+      layout.cpus.push_back({ machine.nodeOf(core), { core, core + machine.nbCpus / 2 } });
+    }
+    layout.nbThreads = machine.nbCpus;
+    return layout;
+  }
+
+  // the view SystemView gives for the free CPUs (mask), with the load of each CPU
+  View ViewOf(std::vector<bool> const& mask, std::vector<double> const& loads) const {
+    std::vector<View::sNumaInfos> nodes;
+    for (size_t index = 0; index < cpus.size(); ++index) {
+      Cpu const& cpu = cpus[index];
+      if (cpu.node >= nodes.size()) nodes.resize(cpu.node + 1);
+      nodes[cpu.node].id = cpu.node;
+      uint32_t const threads = static_cast<uint32_t>(cpu.threads.size());
+      double cpuLoad = 0;
+      for (uint64_t thread : cpu.threads) cpuLoad += loads[thread];
+      cpuLoad /= threads;
+      for (uint64_t thread : cpu.threads) {
+        nodes[cpu.node].cores[Key{ threads, threads }].push_back(View::sCoreInfos{
+            static_cast<int64_t>(thread), static_cast<int64_t>(index), loads[thread], cpuLoad });
+      }
+    }
+    for (auto& node : nodes) {
+      double sum = 0;
+      uint64_t count = 0;
+      for (auto const& [key, cores] : node.cores) {
+        for (auto const& core : cores) {
+          sum += core.load;
+          ++count;
+        }
+      }
+      node.load = (count > 0) ? sum / count : View::InfiniteLoad;
+    }
+    return View(nodes, &mask);
+  }
+};
+
+// a hybrid machine (as this dev machine, on 2 nodes): node 0, 2 SMT cores {0, 1} {2, 3} and 5 single ones (4-8);
+// node 1, 2 SMT cores {9, 10} {11, 12} and 3 single ones (13-15)
+Layout Hybrid() {
+  Layout layout;
+  layout.cpus = { { 0, { 0, 1 } }, { 0, { 2, 3 } }, { 0, { 4 } }, { 0, { 5 } }, { 0, { 6 } }, { 0, { 7 } },
+                  { 0, { 8 } }, { 1, { 9, 10 } }, { 1, { 11, 12 } }, { 1, { 13 } }, { 1, { 14 } }, { 1, { 15 } } };
+  layout.nbThreads = 16;
+  return layout;
+}
+
+// Random sequences of steps in every mode (1 to maxCores CPUs; some steps end; random loads with ties): ChooseCores
+// and its frozen copy must return the same groups and the same consumption
+void CompareWithFrozen(std::string const& name, Layout const& layout, std::vector<bool> const& pool, uint32_t maxCores,
+    unsigned seed) {
+  std::mt19937 random(seed);
+  double const levels[] = { 0.0, 0.0, 0.25, 0.5, 0.9 };
+  Mode const modes[] = { Mode::Whole, Mode::One, Mode::Any };
+  std::vector<bool> free = pool;
+  std::vector<std::vector<uint64_t>> running;
+  std::map<Mode, uint64_t> compared, placed;
+  uint64_t differences = 0;
+  for (int round = 0; round < 3000; ++round) {
+    if (!running.empty() && (random() % 3 == 0)) {
+      size_t const ending = random() % running.size();
+      for (uint64_t cpu : running[ending]) free[cpu] = true;
+      running.erase(running.begin() + ending);
+      continue;
+    }
+    std::vector<double> loads(layout.nbThreads);
+    for (double& load : loads) load = levels[random() % 5];
+    Mode const mode = modes[random() % 3];
+    uint32_t const nbCores = 1 + random() % maxCores;
+    View const view = layout.ViewOf(free, loads);
+    auto const live = TestLocal::ChooseCores(view, nbCores, mode);
+    auto const reference = frozen::ChooseCores(view, nbCores, mode);
+    ++compared[mode];
+    if (live != reference) {
+      if (++differences <= 3) {
+        std::cerr << "     " << name << ": " << ns_Schedule::SMT::Label(mode) << " " << nbCores << ": frozen consumes "
+                  << reference.first << " in " << reference.second.size() << " groups, ChooseCores "
+                  << live.first << " in " << live.second.size() << "\n";
+      }
+      continue;
+    }
+    if (!live.second.empty()) {
+      ++placed[mode];
+      std::vector<uint64_t> held;
+      for (auto const& group : live.second) {
+        for (uint64_t cpu : group) {
+          free[cpu] = false;
+          held.push_back(cpu);
+        }
+      }
+      running.push_back(held);
+    }
+  }
+  Check(name + ": the groups of the frozen ChooseCores on random steps (any " + std::to_string(compared[Mode::Any]) +
+      ", " + std::to_string(placed[Mode::Any]) + " placed; whole " + std::to_string(compared[Mode::Whole]) +
+      "; one " + std::to_string(compared[Mode::One]) + ")", differences == 0);
 }
 
 int main() {
@@ -359,6 +775,13 @@ int main() {
   CompareWithPr13("pesto, whole machine", pesto, Pool(64, { { 0, 63 } }), 20, 3);
   CompareWithPr13("cacio", cacio, cacioPool, 8, 4);
   CompareWithPr13("cacio, whole machine", cacio, Pool(96, { { 1, 47 }, { 49, 95 } }), 30, 5);
+
+  // unchanged by the refactoring of ChooseCores: every mode, random loads, uniform and hybrid machines
+  CompareWithFrozen("cassis", Layout::Of(cassis), cassisPool, 8, 11);
+  CompareWithFrozen("pesto, whole machine", Layout::Of(pesto), Pool(64, { { 0, 63 } }), 12, 12);
+  CompareWithFrozen("cacio", Layout::Of(cacio), cacioPool, 8, 13);
+  CompareWithFrozen("hybrid", Hybrid(), Pool(16, { { 0, 15 } }), 6, 14);
+  CompareWithFrozen("hybrid, without CPU 0", Hybrid(), Pool(16, { { 1, 15 } }), 6, 15);
 
   std::cerr << failures << " failure(s)\n";
   return (failures == 0) ? 0 : 1;
