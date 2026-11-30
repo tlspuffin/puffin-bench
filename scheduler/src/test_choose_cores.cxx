@@ -653,7 +653,11 @@ void CompareWithFrozen(std::string const& name, Layout const& layout, std::vecto
     uint32_t const nbCores = 1 + random() % maxCores;
     View const view = layout.ViewOf(free, loads);
     auto const live = TestLocal::ChooseCores(view, nbCores, mode);
-    auto const reference = frozen::ChooseCores(view, nbCores, mode);
+    auto reference = frozen::ChooseCores(view, nbCores, mode);
+    // whole, one: ChooseCores now gives the threads of each physical core in order (as PR 13), the frozen copy by load
+    if (mode != Mode::Any) {
+      for (auto& group : reference.second) std::sort(group.begin(), group.end());
+    }
     ++compared[mode];
     if (live != reference) {
       if (++differences <= 3) {
@@ -734,6 +738,21 @@ int main() {
     loads[0] = loads[20] = 0.9;
     a = Choose(cassis.ViewOf(all, loads), 2, Mode::Whole);
     Check("load: in node 0, core 0 (busy) after core 2", (a.given == std::vector<uint64_t>{ 2, 22 }));
+    // (default build; with SCHEDULER_SORT_CORES_FROM_LOAD the threads stay by load and these checks and the frozen
+    // comparison do not hold)
+    // the threads of a physical core in order, whatever their loads (as PR 13): in node 0 (the even cores) the second
+    // thread of each core is the idle one (CPU c + 20) and core 2 the least busy, so the cores come 2, 0, 4, ...
+    for (uint64_t cpu = 0; cpu < 40; ++cpu) loads[cpu] = (cassis.Node(cpu) == 0) ? ((cpu < 20) ? 0.3 : 0.0) : 0.5;
+    loads[2] = 0.2;
+    a = Choose(cassis.ViewOf(all, loads), 2, Mode::Whole);
+    Check("order: whole 2, core 2 (the least busy), its threads in order (2,22, not 22,2)",
+        (a.given == std::vector<uint64_t>{ 2, 22 }) && a.idle.empty());
+    a = Choose(cassis.ViewOf(all, loads), 2, Mode::One);
+    Check("order: one 2, cores 2 then 0, the first thread of each given (2,0), the other idle (22,20)",
+        (a.given == std::vector<uint64_t>{ 2, 0 }) && (a.idle == std::vector<uint64_t>{ 22, 20 }));
+    a = Choose(cassis.ViewOf(all, loads), 3, Mode::Whole);
+    Check("order: whole 3, cores 2 and 0 in order, the second thread of core 0 idle (2,22,0 / 20)",
+        (a.given == std::vector<uint64_t>{ 2, 22, 0 }) && (a.idle == std::vector<uint64_t>{ 20 }));
     loads.clear();
     for (uint64_t cpu = 0; cpu < 40; ++cpu) loads[cpu] = 0.99;
     Check("load: a fully loaded machine still places a step (no threshold)",

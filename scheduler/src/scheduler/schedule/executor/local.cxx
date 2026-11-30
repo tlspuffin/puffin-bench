@@ -2282,6 +2282,9 @@ std::pair<uint64_t, std::vector<std::vector<uint64_t>>> ns_Executor::Local::Choo
               cpuCoresID.push_back(coresInfo[i+j].id);
               ++nbCores;
             }
+#ifndef SCHEDULER_SORT_CORES_FROM_LOAD
+            std::sort(cpuCoresID.begin(), cpuCoresID.end());
+#endif
             coresID.push_back(cpuCoresID);
           }
           if (nbElt == 0) {
@@ -2307,6 +2310,9 @@ std::pair<uint64_t, std::vector<std::vector<uint64_t>>> ns_Executor::Local::Choo
               cpuCoresID.push_back(coresInfo[i+j].id);
               ++nbCores;
             }
+#ifndef SCHEDULER_SORT_CORES_FROM_LOAD
+            std::sort(cpuCoresID.begin(), cpuCoresID.end());
+#endif
             coresID.push_back(cpuCoresID);
           }
           if (nbElt == 0) {

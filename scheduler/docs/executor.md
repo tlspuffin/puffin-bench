@@ -176,6 +176,8 @@ configuration's `smt`) decides how its CPUs are chosen:
   odd number of CPUs is reserved and idle. A 3-CPU step consumes 4 CPUs.
 - `one`: one thread of each of N physical cores, the other threads reserved and idle. A 3-CPU step consumes 6 CPUs.
 - `any`: logical CPUs, as before.
+The threads of each physical core are taken in order (`one` gives the lowest, an odd `pairs` leaves the highest
+idle); built with `SCHEDULER_SORT_CORES_FROM_LOAD`, by load instead (the least loaded given).
 
 `ns_System::AllocatePhysicalCores()` takes the free physical cores (all their threads free), on one NUMA node when one
 has enough (the node with the fewest free cores that is enough, keeping the larger ones for larger steps), else on as
