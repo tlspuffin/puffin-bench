@@ -175,7 +175,7 @@ private:
 
   void GatherStats();
 
-  static bool PinCoresToProcess(std::vector<uint64_t> const& cores_, bool inMainProcess);
+  static bool PinCoresToProcess(pid_t pid, std::vector<uint64_t> const& cores_);
   static void SaveArtefacts(ns_Schedule::Step& step);
   static uint64_t EstimatedFinishTime(ns_Schedule::Step const* step);
 
