@@ -170,6 +170,9 @@ private:
   bool VerifyProcessArgs(pid_t pid, 
       std::vector<std::string> const& expectedArgs);
 
+  void ForkStepProcess(ns_Schedule::Step& step, int (&syncFD)[4], pid_t& pid);
+  void SyncForkedStepProcess(int (&syncFD)[4], char (&childError)[256]);
+
   int32_t DetectCGroupSupport(std::filesystem::path& cgroupRoot, std::string& capabilitiesString) const;
   bool CGroupMemoryUsed(std::filesystem::path const& cgroupMemoryPath, int8_t& usedMemory) const;
 

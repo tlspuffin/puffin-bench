@@ -99,13 +99,13 @@ void ns_Executor::LocalTaskData::ToJSON(rapidjson::Value& out,
 
 
 ns_Executor::LocalData::LocalData(uint32_t nbCores) 
-    : process_status_(Internal), fdCaptureThread_(2), 
+    : pid_(-1), process_status_(Internal), fdCaptureThread_(2), 
     pipeFDOut{-1, -1}, pipeFDErr{-1, -1}, os_memory_load_(0), 
     os_cores_load_(nbCores), os_memory_max_load_(0), os_cores_max_load_(0)
 {}
 
 ns_Executor::LocalData::LocalData(rapidjson::Value const& config) 
-    : process_status_(External), fdCaptureThread_(2), 
+    : pid_(-1), process_status_(External), fdCaptureThread_(2), 
     pipeFDOut{-1, -1}, pipeFDErr{-1, -1}, os_memory_load_(0), 
     os_memory_max_load_(0), os_cores_max_load_(0)
 {
@@ -735,10 +735,6 @@ void ns_Executor::Local::Execute(ns_Schedule::Step& step) {
   LocalData* localData = nullptr;
   std::error_code ec;
   int syncFD[4] = { -1, -1, -1, -1 };
-  char const * execScript = nullptr;
-  char* const * parametersScript = nullptr;
-  std::vector<char*> args_chars;
-  pid_t pid = -1;
   char childError[256] = {};
 
   try {
@@ -750,6 +746,7 @@ void ns_Executor::Local::Execute(ns_Schedule::Step& step) {
     }
 
     localData = new LocalData(step.nb_cores_);
+    localData->pid_ = -1;
     if (step.group_id_ == 0) {
       localData->run_path_ = localTaskData->run_path_ / step.ID();
       localData->artefacts_file_ = localTaskData->run_path_ / (step.ID() + "-artefacts.json");
@@ -818,8 +815,6 @@ void ns_Executor::Local::Execute(ns_Schedule::Step& step) {
           std::string("adding rotation log for stderr failed: ") + step.stderr_.c_str()
       );
     }
-    int outhandler = localData->pipeFDOut[1];
-    int errhandler = localData->pipeFDErr[1];
 
     localData->cgroup_path_.clear();
     if (!cgroupRoot_.empty()) {
@@ -834,134 +829,7 @@ void ns_Executor::Local::Execute(ns_Schedule::Step& step) {
     step.nb_cores_reserved_ = localData->cores_.size() + localData->idle_cores_.size();
     localData->smt_mode_ = ns_Schedule::SMT::Label(smt);
 
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, syncFD) != 0) {
-      int savedErrno = errno;
-      throw std::runtime_error(std::string("Unable to create the sync pipe: ") + 
-          strerror(savedErrno) + ": " + std::to_string(savedErrno));
-    }
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, &syncFD[2]) != 0) {
-      int savedErrno = errno;
-      throw std::runtime_error(std::string("Unable to create the sync error pipe: ") + 
-          strerror(savedErrno) + ": " + std::to_string(savedErrno));
-    }
-
-    std::vector<std::string> args_strings = BuildExecutorArgs(step);
-    // Test of empty delayed after fork
-    for(std::string const& arg: args_strings) {
-      args_chars.push_back(strdup(arg.c_str()));
-    }
-    args_chars.push_back(nullptr);
-    parametersScript = args_chars.data();
-
-    std::filesystem::path script = config_.scriptPath_ / "executor.sh";
-    execScript = script.c_str();
-
-    char const* fatalerrorFilename = localData->fatalerror_file_.c_str();
-
-    pid = fork();
-    if (pid == 0) {
-      close(syncFD[1]);
-      close(syncFD[2]);
-
-  #ifdef UPDATE_CHILD_UMASK
-      umask(0022);
-  #endif
-
-      uint8_t go;
-      int retvalRead = 0;
-      do {
-        retvalRead = read(syncFD[0], &go, 1);
-      } while((retvalRead == -1) && (errno == EINTR));
-      if ((retvalRead != 1) || (go != 1)) {
-        int fd = open(fatalerrorFilename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        write(fd, &errno, sizeof(int));
-        close (fd);
-        sync();
-        _exit(-1);
-      }
-
-      pid_t spid = setsid();
-      if (spid == -1) {
-        write(syncFD[3], "setsid", strlen("setsid"));
-        _exit(-1);
-      }
-      if (chdir(localData->run_path_.c_str()) != 0) {
-        write(syncFD[3], "chdir", strlen("chdir"));
-        _exit(-1);
-      }
-
-      if (!RedirectOutput(outhandler, errhandler)) {
-        write(syncFD[3], "RedirectOutput", strlen("RedirectOutput"));
-        _exit(-1);
-      }
-
-      close_range(3, syncFD[3] - 1, 0);
-      close_range(syncFD[3] + 1, ~0U, 0);
-
-      int retval = execv(execScript, parametersScript);
-      int errnoSaved = errno;
-      write(syncFD[3], "execv", strlen("execv"));
-
-      int fd = open(fatalerrorFilename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-      write(fd, &retval, sizeof(int));
-      write(fd, &errnoSaved, sizeof(int));
-      close (fd);
-      sync();
-
-      _exit(-1);
-    }
-
-    if (pid == -1) {
-      int errnoSaved = errno;
-      throw std::runtime_error("Local Executor failed to fork " + 
-          std::to_string(step.step_id_) + " : " + std::strerror(errnoSaved));
-    }
-    localData->pid_ = pid;
-
-    if (args_strings.empty()) {
-      throw std::runtime_error("unable to build executors args");
-    }
-
-    close(syncFD[0]);
-    syncFD[0] = -1;
-    close(syncFD[3]);
-    syncFD[3] = -1;
-
-    for(auto ptr : args_chars) {
-      if (ptr != nullptr) free(ptr);
-    }
-    args_chars.clear();
-
-    std::string const cores = CpuList(localData->cores_);
-    if (!cgroupRoot_.empty()) {
-      std::filesystem::create_directories(localData->cgroup_path_, ec);
-      if (ec) {
-        throw std::runtime_error("Unable to create " + localData->cgroup_path_.string() + ": " + ec.message());
-      }
-
-      if ((cgroupRootCapabilities_ & 1) && (step.memory_max_ > 0)) {
-        if (WriteCGroup(localData->cgroup_path_ / "memory.max", step.memory_max_)) {
-          throw std::runtime_error("unable to set cgroup memory.max for step " + step.ID());
-        } else {
-          LOGD << "Step " << step.ID() << " set memory max to " << step.memory_max_ << Log::Flags::End;
-        }
-      }
-
-      if (cgroupRootCapabilities_ & 2) {
-        if (WriteCGroup(localData->cgroup_path_ / "cpuset.cpus", cores)) {
-          LOGW << "Unable to force cpuset.cpus for step " << step.ID() << Log::Flags::End;
-        }
-      }
-
-      if (WriteCGroup(localData->cgroup_path_ / "cgroup.procs", pid)) {
-        throw std::runtime_error("unable to self register in cgroup for step " + step.ID());
-      } else {
-        LOGD << "Step " << step.ID() << " use " << localData->cgroup_path_ << Log::Flags::End;
-      }
-    }
-    if (!PinCoresToProcess(pid, localData->cores_)) {
-        throw std::runtime_error("set core affinity failed for step " + step.ID());
-    }
+    ForkStepProcess(step, syncFD, localData->pid_);
 
     // the step's arguments, as shell assignments that keep each value as given (functions.sh evaluates them)
     std::ofstream stepParameters = std::ofstream(localData->step_parameters_file_, std::ios::trunc);
@@ -984,7 +852,7 @@ void ns_Executor::Local::Execute(ns_Schedule::Step& step) {
         << "THEJOB_TOOLS_PATH=\"" << step.task_->tools_path_ << "\"\n"
         << "THEJOB_USER=\"" << step.task_->user_ << "\"\n"
         << "THEJOB_UNIQ_STEP=" << (step.next_ == &step) << "\n"
-        << "THEJOB_PID=" << pid << "\n"
+        << "THEJOB_PID=" << localData->pid_ << "\n"
         << "THEJOB_API_URL=\"" << step.task_->apiURL_ << "\"\n"
         << "THEJOB_TASK_ID=" << step.task_->id_ << "\n"
         << "THEJOB_STEP_UUID=\"" << step.uuid_ << "\"\n"
@@ -993,7 +861,7 @@ void ns_Executor::Local::Execute(ns_Schedule::Step& step) {
         << "THEJOB_STEP_RANK_ID=\"" << step.rank_id_ << "\"\n"
         << "THEJOB_STEP_ATTEMPT_ID=" << step.attempt_id_ << "\n"
         << "THEJOB_RUN_ID=" << step.run_id_ << "\n"
-        << "THEJOB_CORES=\"" << cores << "\"\n"
+        << "THEJOB_CORES=\"" << CpuList(localData->cores_) << "\"\n"
         << "THEJOB_CORES_IDLE=\"" << CpuList(localData->idle_cores_) << "\"\n"
         << "THEJOB_SMT_MODE=\"" << localData->smt_mode_ << "\"\n"
         << "THEJOB_ENTRYPOINT=\"" << step.function_ << "\"\n"
@@ -1016,25 +884,10 @@ void ns_Executor::Local::Execute(ns_Schedule::Step& step) {
       throw std::runtime_error("unable to write " + localData->launcher_file_);
     }
 
-    uint8_t go = 1;
-    if (send(syncFD[1], &go, 1, MSG_NOSIGNAL) != 1) {
-      int errnoSaved = errno;
-      throw std::runtime_error(std::string("syncing with child process, failed ") + 
-          std::strerror(errnoSaved) + ": " + std::to_string(errnoSaved));
-    }
-    close(syncFD[1]);
-    syncFD[1] = -1;
-
-    int retvalRead = 0;
-    do {
-      retvalRead = read(syncFD[2], childError, 255);
-    } while ((retvalRead == -1) && (errno == EINTR));
-    if (retvalRead > 0) {
-      throw std::runtime_error("step process error: " + std::string(childError));
-    }
+    SyncForkedStepProcess(syncFD, childError);
 
     LOGD << "Step running: " << step.task_->id_ << " / " << step.ID()  << 
-        " uuid: " << step.uuid_ << " with pid: " << pid << Log::Flags::End;
+        " uuid: " << step.uuid_ << " with pid: " << localData->pid_ << Log::Flags::End;
 
     step.MarkRunning();
     ++nbChild_;
@@ -1045,11 +898,8 @@ void ns_Executor::Local::Execute(ns_Schedule::Step& step) {
     if (syncFD[1] != -1) close(syncFD[1]);
     if (syncFD[2] != -1) close(syncFD[2]);
     if (syncFD[3] != -1) close(syncFD[3]);
-    for(auto ptr : args_chars) {
-      if (ptr != nullptr) free(ptr);
-    }
     if (localData != nullptr) {
-      if (pid == -1) {
+      if (localData->pid_ == -1) {
         ReleaseCores(localData->cores_);
         ReleaseCores(localData->idle_cores_);
 
@@ -1077,7 +927,7 @@ void ns_Executor::Local::Execute(ns_Schedule::Step& step) {
         ++nbChild_;
       }
     }
-    if (pid == -1) throw;
+    if ((localData == nullptr) || (localData->pid_ == -1)) throw;
   }
 
 }
@@ -1534,9 +1384,6 @@ void ns_Executor::Local::KillCGroupSession(std::filesystem::path const& cgroupPa
 pid_t ns_Executor::Local::RunShutdown(ns_Schedule::Step& step, LocalData* localData) {
   std::error_code ec;
   int syncFD[4] = { -1, -1, -1, -1 };
-  char const * execScript = nullptr;
-  char* const * parametersScript = nullptr;
-  std::vector<char*> args_chars;
   pid_t pid = -1;
   char childError[256] = {};
 
@@ -1549,136 +1396,7 @@ pid_t ns_Executor::Local::RunShutdown(ns_Schedule::Step& step, LocalData* localD
       );
     }
 
-    int outhandler = localData->pipeFDOut[1];
-    int errhandler = localData->pipeFDErr[1];
-
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, syncFD) != 0) {
-      int savedErrno = errno;
-      throw std::runtime_error(std::string("Unable to create the sync pipe: ") + 
-          strerror(savedErrno) + ": " + std::to_string(savedErrno));
-    }
-    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, &syncFD[2]) != 0) {
-      int savedErrno = errno;
-      throw std::runtime_error(std::string("Unable to create the sync error pipe: ") + 
-          strerror(savedErrno) + ": " + std::to_string(savedErrno));
-    }
-
-    std::vector<std::string> args_strings = BuildExecutorArgs(step);
-    // Test of empty delayed after fork
-    for(std::string const& arg: args_strings) {
-      args_chars.push_back(strdup(arg.c_str()));
-    }
-    args_chars.push_back(nullptr);
-    parametersScript = args_chars.data();
-
-    std::filesystem::path script = config_.scriptPath_ / "executor.sh";
-    execScript = script.c_str();
-
-    char const* fatalerrorFilename = localData->fatalerror_file_.c_str();
-
-    pid = fork();
-    if (pid == 0) {
-      close(syncFD[1]);
-      close(syncFD[2]);
-
-  #ifdef UPDATE_CHILD_UMASK
-      umask(0022);
-  #endif
-
-      uint8_t go;
-      int retvalRead = 0;
-      do {
-        retvalRead = read(syncFD[0], &go, 1);
-      } while((retvalRead == -1) && (errno == EINTR));
-      if ((retvalRead != 1) || (go != 1)) {
-        int fd = open(fatalerrorFilename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        write(fd, &errno, sizeof(int));
-        close (fd);
-        sync();
-        _exit(-1);
-      }
-
-      pid_t spid = setsid();
-      if (spid == -1) {
-        write(syncFD[3], "setsid", strlen("setsid"));
-        _exit(-1);
-      }
-      if (chdir(localData->run_path_.c_str()) != 0) {
-        write(syncFD[3], "chdir", strlen("chdir"));
-        _exit(-1);
-      }
-
-      if (!RedirectOutput(outhandler, errhandler)) {
-        write(syncFD[3], "RedirectOutput", strlen("RedirectOutput"));
-        _exit(-1);
-      }
-
-      close_range(3, syncFD[3] - 1, 0);
-      close_range(syncFD[3] + 1, ~0U, 0);
-
-      int retval = execv(execScript, parametersScript);
-      int errnoSaved = errno;
-      write(syncFD[3], "execv", strlen("execv"));
-
-      int fd = open(fatalerrorFilename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-      write(fd, &retval, sizeof(int));
-      write(fd, &errnoSaved, sizeof(int));
-      close (fd);
-      sync();
-
-      _exit(-1);
-    }
-
-    if (pid == -1) {
-      int errnoSaved = errno;
-      throw std::runtime_error("Local Executor failed to fork " + 
-          std::to_string(step.step_id_) + " : " + std::strerror(errnoSaved));
-    }
-
-    if (args_strings.empty()) {
-      throw std::runtime_error("unable to build executors args");
-    }
-
-    close(syncFD[0]);
-    syncFD[0] = -1;
-    close(syncFD[3]);
-    syncFD[3] = -1;
-
-    for(auto ptr : args_chars) {
-      if (ptr != nullptr) free(ptr);
-    }
-    args_chars.clear();
-
-    std::string const cores = CpuList(localData->cores_);
-    if (!cgroupRoot_.empty()) {
-      std::filesystem::create_directories(localData->cgroup_path_, ec);
-      if (ec) {
-        throw std::runtime_error("Unable to create " + localData->cgroup_path_.string() + ": " + ec.message());
-      }
-
-      if ((cgroupRootCapabilities_ & 1) && (step.memory_max_ > 0)) {
-        if (WriteCGroup(localData->cgroup_path_ / "memory.max", step.memory_max_)) {
-          throw std::runtime_error("unable to set cgroup memory.max for step " + step.ID());
-        } else {
-          LOGD << "Step " << step.ID() << " set memory max to " << step.memory_max_ << Log::Flags::End;
-        }
-      }
-
-      if (cgroupRootCapabilities_ & 2) {
-        if (WriteCGroup(localData->cgroup_path_ / "cpuset.cpus", cores)) {
-          LOGW << "Unable to force cpuset.cpus for step " << step.ID() << Log::Flags::End;
-        }
-      }
-
-      if (WriteCGroup(localData->cgroup_path_ / "cgroup.procs", pid)) {
-        throw std::runtime_error("unable to self register in cgroup for step " + step.ID());
-      } else {
-        LOGD << "Step " << step.ID() << " use " << localData->cgroup_path_ << Log::Flags::End;
-      }
-    }
-    if (!PinCoresToProcess(pid, localData->cores_)) {
-        throw std::runtime_error("set core affinity failed for step " + step.ID());
-    }
+    ForkStepProcess(step, syncFD, pid);
 
     std::ofstream stepLauncher = std::ofstream(localData->launcher_file_, std::ios::app);
     stepLauncher << "THEJOB_SHUTDOWN=1\n";
@@ -1687,31 +1405,13 @@ pid_t ns_Executor::Local::RunShutdown(ns_Schedule::Step& step, LocalData* localD
       throw std::runtime_error("unable to write " + localData->launcher_file_);
     }
 
-    uint8_t go = 1;
-    if (send(syncFD[1], &go, 1, MSG_NOSIGNAL) != 1) {
-      int errnoSaved = errno;
-      throw std::runtime_error(std::string("syncing with child process, failed ") + 
-          std::strerror(errnoSaved) + ": " + std::to_string(errnoSaved));
-    }
-    close(syncFD[1]);
-    syncFD[1] = -1;
-
-    int retvalRead = 0;
-    do {
-      retvalRead = read(syncFD[2], childError, 255);
-    } while ((retvalRead == -1) && (errno == EINTR));
-    if (retvalRead > 0) {
-      throw std::runtime_error("step process error: " + std::string(childError));
-    }
+    SyncForkedStepProcess(syncFD, childError);
   } catch(std::exception const& e) {
     LOGE << "RunShutdown " << step.ID() << ". Fatal error: " << e.what() << Log::Flags::End;
     if (syncFD[0] != -1) close(syncFD[0]);
     if (syncFD[1] != -1) close(syncFD[1]);
     if (syncFD[2] != -1) close(syncFD[2]);
     if (syncFD[3] != -1) close(syncFD[3]);
-    for(auto ptr : args_chars) {
-      if (ptr != nullptr) free(ptr);
-    }
     if (localData != nullptr) {
       if (strcmp(childError, "execv") != 0) {
         std::ofstream ofs = std::ofstream(localData->fatalerror_file_, std::ios::trunc);
@@ -2006,6 +1706,173 @@ bool ns_Executor::Local::VerifyProcessArgs(pid_t pid,
   }
 
   return true;
+}
+
+void ns_Executor::Local::ForkStepProcess(ns_Schedule::Step& step, int (&syncFD)[4], pid_t& pid) {
+  pid = -1;
+  LocalData* localData = static_cast<LocalData*>(step.executor_data_);
+  std::vector<char*> args_chars;
+  std::error_code ec;
+
+  try {
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, syncFD) != 0) {
+      int savedErrno = errno;
+      throw std::runtime_error(std::string("Unable to create the sync pipe: ") + 
+          strerror(savedErrno) + ": " + std::to_string(savedErrno));
+    }
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, &syncFD[2]) != 0) {
+      int savedErrno = errno;
+      throw std::runtime_error(std::string("Unable to create the sync error pipe: ") + 
+          strerror(savedErrno) + ": " + std::to_string(savedErrno));
+    }
+
+    std::vector<std::string> args_strings = BuildExecutorArgs(step);
+    // Test of empty delayed after fork
+    for(std::string const& arg: args_strings) {
+      args_chars.push_back(strdup(arg.c_str()));
+    }
+    args_chars.push_back(nullptr);
+    char* const * parametersScript = args_chars.data();
+
+    std::filesystem::path script = config_.scriptPath_ / "executor.sh";
+    char const *execScript = script.c_str();
+
+    char const* fatalerrorFilename = localData->fatalerror_file_.c_str();
+
+    int outhandler = localData->pipeFDOut[1];
+    int errhandler = localData->pipeFDErr[1];
+
+    pid = fork();
+    if (pid == 0) {
+      close(syncFD[1]);
+      close(syncFD[2]);
+
+  #ifdef UPDATE_CHILD_UMASK
+      umask(0022);
+  #endif
+
+      uint8_t go;
+      int retvalRead = 0;
+      do {
+        retvalRead = read(syncFD[0], &go, 1);
+      } while((retvalRead == -1) && (errno == EINTR));
+      if ((retvalRead != 1) || (go != 1)) {
+        int fd = open(fatalerrorFilename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        std::ignore = write(fd, &errno, sizeof(int));
+        close (fd);
+        sync();
+        _exit(-1);
+      }
+
+      pid_t spid = setsid();
+      if (spid == -1) {
+        std::ignore = write(syncFD[3], "setsid", strlen("setsid"));
+        _exit(-1);
+      }
+      if (chdir(localData->run_path_.c_str()) != 0) {
+        std::ignore = write(syncFD[3], "chdir", strlen("chdir"));
+        _exit(-1);
+      }
+
+      if (!RedirectOutput(outhandler, errhandler)) {
+        std::ignore = write(syncFD[3], "RedirectOutput", strlen("RedirectOutput"));
+        _exit(-1);
+      }
+
+      close_range(3, syncFD[3] - 1, 0);
+      close_range(syncFD[3] + 1, ~0U, 0);
+
+      int retval = execv(execScript, parametersScript);
+      int errnoSaved = errno;
+      std::ignore = write(syncFD[3], "execv", strlen("execv"));
+
+      int fd = open(fatalerrorFilename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      std::ignore = write(fd, &retval, sizeof(int));
+      std::ignore = write(fd, &errnoSaved, sizeof(int));
+      close (fd);
+      sync();
+
+      _exit(-1);
+    }
+
+    if (pid == -1) {
+      int errnoSaved = errno;
+      throw std::runtime_error("Local Executor failed to fork " + 
+          std::to_string(step.step_id_) + " : " + std::strerror(errnoSaved));
+    }
+    // localData->pid_ = pid; todo in caller
+
+    if (args_strings.empty()) {
+      throw std::runtime_error("unable to build executors args");
+    }
+
+    close(syncFD[0]);
+    syncFD[0] = -1;
+    close(syncFD[3]);
+    syncFD[3] = -1;
+
+    for(auto ptr : args_chars) {
+      if (ptr != nullptr) free(ptr);
+    }
+    args_chars.clear();
+
+    std::string const cores = CpuList(localData->cores_);
+    if (!cgroupRoot_.empty()) {
+      std::filesystem::create_directories(localData->cgroup_path_, ec);
+      if (ec) {
+        throw std::runtime_error("Unable to create " + localData->cgroup_path_.string() + ": " + ec.message());
+      }
+
+      if ((cgroupRootCapabilities_ & 1) && (step.memory_max_ > 0)) {
+        if (WriteCGroup(localData->cgroup_path_ / "memory.max", step.memory_max_)) {
+          throw std::runtime_error("unable to set cgroup memory.max for step " + step.ID());
+        }  else {
+          LOGD << "Step " << step.ID() << " set memory max to " << step.memory_max_ << Log::Flags::End;
+        }
+      }
+
+      if (cgroupRootCapabilities_ & 2) {
+        if (WriteCGroup(localData->cgroup_path_ / "cpuset.cpus", cores)) {
+          LOGW << "Unable to force cpuset.cpus for step " << step.ID() << Log::Flags::End;
+        }
+      }
+
+      if (WriteCGroup(localData->cgroup_path_ / "cgroup.procs", pid)) {
+        throw std::runtime_error("unable to self register in cgroup for step " + step.ID());
+      } else {
+        LOGD << "Step " << step.ID() << " use " << localData->cgroup_path_ << Log::Flags::End;
+      }
+    }
+    if (!PinCoresToProcess(pid, localData->cores_)) {
+        throw std::runtime_error("set core affinity failed for step " + step.ID());
+    }
+  } catch(...) {
+    for(auto ptr : args_chars) {
+      if (ptr != nullptr) free(ptr);
+    }
+    throw;
+  }
+}
+
+void ns_Executor::Local::SyncForkedStepProcess(int (&syncFD)[4], char (&childError)[256]) {
+  memset(childError, 0, 256);
+
+  uint8_t go = 1;
+  if (send(syncFD[1], &go, 1, MSG_NOSIGNAL) != 1) {
+    int errnoSaved = errno;
+    throw std::runtime_error(std::string("syncing with child process, failed ") + 
+        std::strerror(errnoSaved) + ": " + std::to_string(errnoSaved));
+  }
+  close(syncFD[1]);
+  syncFD[1] = -1;
+
+  int retvalRead = 0;
+  do {
+    retvalRead = read(syncFD[2], childError, 255);
+  } while ((retvalRead == -1) && (errno == EINTR));
+  if (retvalRead > 0) {
+    throw std::runtime_error("step process error: " + std::string(childError));
+  }
 }
 
 int32_t ns_Executor::Local::DetectCGroupSupport(std::filesystem::path& cgroupRoot, std::string& capabilitiesString) const {
