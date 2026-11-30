@@ -49,7 +49,7 @@ using ns_System::CpuList;
 // restricts the processes of a systemd slice to those CPUs (its sudo rule: scheduler configuration doc); false when
 // refused
 static bool SetSliceCpus(std::string const& slice, std::string const& cpus) {
-  std::string const cmd = "sudo -n systemctl set-property " + slice + " AllowedCPUs=" + cpus + " 2>/dev/null";
+  std::string const cmd = "sudo -n systemctl set-property --runtime " + slice + " AllowedCPUs=" + cpus + " 2>/dev/null";
   LOGD << cmd << Log::Flags::End;
   return std::system(cmd.c_str()) == 0;
 }
@@ -234,8 +234,8 @@ ns_Executor::Local::Local(std::string const& name, ns_Executor::LocalConfig cons
 
   // The CPUs of the steps are kept from the other processes of the machine: users (user.slice), services and their
   // containers (system.slice: e.g. Docker's), virtual machines and containers of systemd-machined (machine.slice), by
-  // restricting those slices to the CPUs no step holds (sudo systemctl set-property, see UpdateSlicesCpuset). A slice
-  // the scheduler runs in is left alone, as is one whose update is refused (no sudo rule for it).
+  // restricting those slices to the CPUs no step holds (sudo systemctl set-property --runtime, see UpdateSlicesCpuset). 
+  // A slice the scheduler runs in is left alone, as is one whose update is refused (no sudo rule for it).
   // At start every slice gets all the CPUs back.
   if (cgroupRootCapabilities_ & 2) {
     std::string const allCpus = "0-" + std::to_string(coresFree_.size() - 1);
@@ -252,7 +252,7 @@ ns_Executor::Local::Local(std::string const& name, ns_Executor::LocalConfig cons
         slicesRestricted_.push_back(slice);
         LOGI << slice << " CPU reservation enabled" << Log::Flags::End;
       } else {
-        LOGW << "sudo systemctl set-property " << slice << " not available: its processes may run on the CPUs of the "
+        LOGW << "sudo systemctl set-property --runtime " << slice << " not available: its processes may run on the CPUs of the "
              << "steps (a sudo rule for it enables the reservation)" << Log::Flags::End;
       }
     }

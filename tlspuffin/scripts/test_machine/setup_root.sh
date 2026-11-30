@@ -70,6 +70,11 @@ mkdir -p "${PB_ROOT}/bin" "${PB_ROOT}/data" "${PB_HOME}"
 chown -R "${PB_USER}:" "${PB_ROOT}"
 
 Step "systemd units (puffin-bench.target)"
+
+read -r -d '' STOP_POST <<'UNIT' || true
+ExecStopPost=-+/bin/sh -c 'for s in user.slice system.slice machine.slice; do systemctl set-property --runtime $$s AllowedCPUs=0-$$(( $$(nproc --all) - 1 )); done'
+UNIT
+
 cat > /etc/systemd/system/puffin-bench.target <<EOF
 [Unit]
 Description=puffin-bench services
@@ -81,7 +86,9 @@ EOF
 for s in "${SERVICES[@]}"; do
   extra='';
   # the scheduler manages the CPU sets of its tasks in a delegated cgroup (see config.json cgroupPath)
-  [ "${s}" == "scheduler" ] && extra=$'Slice=-.slice\nDelegate=yes'
+  [ "${s}" == "scheduler" ] && {
+    extra=$'Slice=-.slice\nDelegate=yes\n'"${STOP_POST}"
+  }
   cat > "/etc/systemd/system/puffin-${s}.service" <<EOF
 [Unit]
 Description=puffin-bench ${s}
@@ -110,7 +117,7 @@ Step "sudoers"
 # the scheduler keeps users' sessions (user.slice), services and containers (system.slice) and virtual machines
 # (machine.slice) off the CPUs of its steps while they run (samples/scheduler.sudoers)
 for slice in user.slice system.slice machine.slice; do
-  echo "${PB_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl set-property ${slice} AllowedCPUs=*"
+  echo "${PB_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl set-property --runtime ${slice} AllowedCPUs=*"
 done > /etc/sudoers.d/puffin-bench
 chmod 440 /etc/sudoers.d/puffin-bench
 visudo -cf /etc/sudoers.d/puffin-bench

@@ -7,6 +7,7 @@ Slice=-.slice
 User=<user>
 WorkingDirectory=<working_dir>
 ExecStart=<srv_path>
+ExecStopPost=-+/bin/sh -c 'for s in user.slice system.slice machine.slice; do systemctl set-property --runtime $$s AllowedCPUs=0-$$(( $$(nproc --all) - 1 )); done'
 Restart=always
 Delegate=yes
 

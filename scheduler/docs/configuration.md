@@ -298,6 +298,7 @@ Slice=-.slice
 User=<user>
 WorkingDirectory=<working_dir>
 ExecStart=<srv_path>
+ExecStopPost=-+/bin/sh -c 'for s in user.slice system.slice machine.slice; do systemctl set-property --runtime $$s AllowedCPUs=0-$$(( $$(nproc --all) - 1 )); done'
 Restart=always
 Delegate=yes
 
@@ -308,9 +309,9 @@ WantedBy=multi-user.target
 
 **`scheduler.sudoers`**:
 ```
-<user> ALL=(root) NOPASSWD: /usr/bin/systemctl set-property user.slice AllowedCPUs=*
-<user> ALL=(root) NOPASSWD: /usr/bin/systemctl set-property system.slice AllowedCPUs=*
-<user> ALL=(root) NOPASSWD: /usr/bin/systemctl set-property machine.slice AllowedCPUs=*
+<user> ALL=(root) NOPASSWD: /usr/bin/systemctl set-property --runtime user.slice AllowedCPUs=*
+<user> ALL=(root) NOPASSWD: /usr/bin/systemctl set-property --runtime system.slice AllowedCPUs=*
+<user> ALL=(root) NOPASSWD: /usr/bin/systemctl set-property --runtime machine.slice AllowedCPUs=*
 ```
 Lets the service user restrict the slices of the other processes of the machine to the CPUs no step holds, without a password: users' sessions (`user.slice`), services and their containers, e.g. Docker's (`system.slice`), virtual machines and containers of systemd-machined (`machine.slice`). Each slice is restricted only when its line is there (the log says which at start). The scheduler's own threads (its `server` cgroup, beside the cgroups of the steps in its delegated cgroup) are kept on the same CPUs without a sudo rule (`Delegate=yes`: it writes their `cpuset.cpus`); the log says so at start when it cannot. Logins that do not go through PAM (`UsePAM no` in `sshd_config`) stay in `system.slice/ssh.service`: covered by the `system.slice` line only.
 
@@ -319,8 +320,14 @@ Lets the service user restrict the slices of the other processes of the machine 
 > holds while steps run: on a machine shared with other people, their services slow down without them knowing.
 > Tell the other users of the machine, or leave out the lines of the slices that must keep all CPUs.
 > - The scheduler gives each slice all CPUs back at start and whenever no step runs.
-> - `systemctl set-property` is persistent (`/etc/systemd/system.control/<slice>.d/`, kept across reboots): if the
->   scheduler stops abnormally while steps run, the restriction stays until it starts again.
-> - A version of the scheduler without these lines (e.g. after a revert to an older version) never gives
->   `system.slice` and `machine.slice` their CPUs back: do it by hand, for each slice,
->   `sudo systemctl set-property system.slice AllowedCPUs=0-$(( $(nproc --all) - 1 ))`.
+> - The restriction is set with `--runtime`: a reboot drops it. Under systemd the service gives all CPUs back when
+>   it stops, even after a crash (`ExecStopPost`); started by hand, a scheduler that stops abnormally leaves it
+>   until it starts again or the machine reboots.
+> - Upgrading from a version without `--runtime`: replace the sudoers lines (sudo refuses the new command otherwise,
+>   a warning at start) and check `/etc/systemd/system.control/<slice>.d/` for a restriction left behind.
+> - If CPUs are still restricted after a stop, give them back, for each slice:
+>   ```
+>   sudo systemctl set-property system.slice AllowedCPUs=0-$(( $(nproc --all) - 1 ))
+>   sudo systemctl set-property machine.slice AllowedCPUs=0-$(( $(nproc --all) - 1 ))
+>   sudo systemctl set-property user.slice AllowedCPUs=0-$(( $(nproc --all) - 1 ))
+>   ```

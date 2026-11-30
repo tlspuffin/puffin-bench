@@ -192,7 +192,7 @@ accepts is one `AssignCores()` can place.
    ratios cached by `CoresMonitor`).
 3. The CPUs given and the idle ones are marked used; `LocalData` keeps both (`cores_`, `idle_cores_`) and the mode
    (`smt_mode_`), saved with the step and given to it as `THEJOB_CORES`, `THEJOB_CORES_IDLE`, `THEJOB_SMT_MODE`.
-4. `UpdateSlicesCpuset()` — `sudo -n systemctl set-property <slice> AllowedCPUs=<the CPUs no step holds>` for
+4. `UpdateSlicesCpuset()` — `sudo -n systemctl set-property --runtime <slice> AllowedCPUs=<the CPUs no step holds>` for
    `user.slice`, `system.slice` and `machine.slice` (when it exists): users, services and their containers (Docker),
    virtual machines stay off the CPUs of the steps, idle ones included. A slice whose update is refused at start (no
    sudo rule for it) or that contains the scheduler's cgroup is left alone; the log says which slices are restricted,
