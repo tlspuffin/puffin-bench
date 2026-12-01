@@ -284,14 +284,11 @@ ns_Executor::Local::Local(std::string const& name, ns_Executor::LocalConfig cons
 
 ns_Executor::Local::~Local() {
   if (!cgroupRoot_.empty()) {
-    std::error_code ec;
-    std::filesystem::remove(cgroupRoot_, ec);
-    if (ec) {
-      LOGE << "Failled to remove cgroup " << cgroupRoot_ << 
-          " code: " << ec.value() << ": " << ec.message() << Log::Flags::End;
+    std::string error;
+    if (!ns_System::RemoveCgroupTree(cgroupRoot_, error)) {
+      LOGE << "Failed to remove cgroup " << cgroupRoot_ << ": " << error << Log::Flags::End;
     }
   }
-
 }
 
  uint64_t ns_Executor::Local::CanRun(ns_Schedule::Step* step, ns_Schedule::SMT::Mode& supportedMode) const {
