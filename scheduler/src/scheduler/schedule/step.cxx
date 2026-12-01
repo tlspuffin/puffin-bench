@@ -5,6 +5,16 @@
 
 std::atomic<uint64_t> ns_Schedule::Step::next_uuid_ = 0;
 
+static rapidjson::Value const& DefaultStepConfiguration() {
+  static rapidjson::Document const defaults = [] {
+    rapidjson::Document doc;
+    doc.Parse(R"({ "id": "", "nb_cores": 1, "nb_retry": 1, "timeout": "0s",
+                   "memory_core": 0, "memory_consumption": 0, "smt_mode": "" })");
+    return doc;
+  }();
+  return defaults;
+}
+
 // duplicate attempt Step
 ns_Schedule::Step::Step(ns_Schedule::Step const& source, uint64_t run_id, 
     uint64_t attempt_id, std::list<ns_Schedule::Step*> dependFrom) 
@@ -46,8 +56,8 @@ ns_Schedule::Step::Step(ns_Schedule::Step const& source, uint64_t run_id,
 ns_Schedule::Step::Step(ns_Schedule::Step const& source, uint64_t run_id, 
     uint64_t rank_id, uint64_t attempt_id, uint64_t group_id, 
     std::list<ns_Schedule::Step*> dependFrom, 
-    std::vector<rapidjson::Value const*> configurationStack, 
-    GroupStepConfigurations const& groupConfigurations, 
+    std::unordered_map<std::string, rapidjson::Value const*> configurationsMap, 
+    std::vector<rapidjson::Value const*> configurationsJSON, 
     rapidjson::Value const* configuration) 
     : task_(source.task_), name_(source.name_), id_(source.id_), uuid_(++next_uuid_),
     group_id_(source.group_id_), step_id_(source.step_id_), rank_id_(rank_id), 
@@ -72,7 +82,7 @@ ns_Schedule::Step::Step(ns_Schedule::Step const& source, uint64_t run_id,
       }
     }
   }
-  ReadFromTaskJSON(configurationStack, groupConfigurations, configuration);
+  ResetConfig(configurationsMap, configurationsJSON, configuration);
 
   std::string step_name = ID();
   stdout_ = source.task_->logs_path_ / ("stdout." + step_name + ".txt");
@@ -89,9 +99,7 @@ ns_Schedule::Step::Step(ns_Schedule::Step const& source, uint64_t run_id,
 ns_Schedule::Step::Step(ns_Schedule::Task* task, std::string const& name, 
     uint64_t run_id, uint64_t step_id, uint64_t group_id, uint16_t group_status, 
     std::list<ns_Schedule::Step*> dependFrom, 
-    GroupStepConfigurations const& groupConfigurations, 
-    std::vector<rapidjson::Value const*> configurationStack, 
-    rapidjson::Value const* configuration,
+    std::vector<rapidjson::Value const*> configurationsJSON, 
     rapidjson::Value const* monitorJSON, rapidjson::Value const* streamsConfigJSON[2]) 
     : task_(task), name_(name), id_(), uuid_(++next_uuid_), group_id_(group_id), 
     step_id_(step_id), rank_id_(0), attempt_id_(0), run_id_(run_id), 
@@ -113,7 +121,7 @@ ns_Schedule::Step::Step(ns_Schedule::Task* task, std::string const& name,
       }
     }
   }
-  ReadFromTaskJSON(configurationStack, groupConfigurations, configuration);
+  ResetConfig({}, configurationsJSON, nullptr);
 
   std::string step_name = ID();
   stdout_ = task_->logs_path_ / ("stdout." + step_name + ".txt");
@@ -249,7 +257,7 @@ ns_Schedule::Step::Step(ns_Schedule::Task* task,
 
   estimatedStartTime_ = Get<uint64_t>(config, "estimated_start_time");
 
-  if (!ns_Schedule::SMT::Parse(GetOrDefault(config, "smt_mode", ""), request_smt_mode_)) {
+  if (!ns_Schedule::SMT::Parse(GetOrDefault<std::string>(config, "smt_mode", ""), request_smt_mode_)) {
     request_smt_mode_ = task_->default_smt_mode_;
   }
 
@@ -263,46 +271,159 @@ ns_Schedule::Step::~Step() {
   }
 }
 
-void ns_Schedule::Step::ReadFromTaskJSON(
-    std::vector<rapidjson::Value const*> configurationStack, 
-    GroupStepConfigurations const& groupConfigurations, 
-    rapidjson::Value const* configuration) {
-  StepConfigurations::Configuration stepConfiguration;
-  std::string configName;
-  if (configuration->IsString()) {
-    configName = configuration->GetString();
-    stepConfiguration = task_->configurations_.MakeWithOverrides(
-        configName, configurationStack);
-  } else if (configuration->IsObject()) {
-    if ((configuration->HasMember("configuration")) && ((*configuration)["configuration"].IsString()) && 
-        (configuration->HasMember("override")) && ((*configuration)["override"].IsObject())) {
-      configName = (*configuration)["configuration"].GetString();
-      configurationStack.push_back(&((*configuration)["override"]));
-      stepConfiguration = task_->configurations_.MakeWithOverrides(
-          configName, configurationStack);
-    } else {
-      configurationStack.push_back(configuration);
-      stepConfiguration = task_->configurations_.MakeWithOverrides("", configurationStack);
+template<typename T>
+static T ReadConfigStack(std::vector<rapidjson::Value const*> const& configurationsStack, 
+    std::string const& key) {
+  T retval;
+  for(ssize_t i=(configurationsStack.size()-1); i>=0; --i) {
+    if (configurationsStack[i] == nullptr) {
+      continue;
     }
-  } else {
-    throw std::runtime_error("step configuration not have expected format");
+    if (configurationsStack[i]->HasMember(key.c_str())) {
+      if (Get<T>(*configurationsStack[i], key.c_str(), retval)) {
+        return retval;
+      } else {
+        throw std::runtime_error("Configuration key '" + key + "' has invalid type");
+      }
+    }
   }
- 
-  id_ = stepConfiguration.id_;
-  nb_cores_ = stepConfiguration.nb_cores_;
-  nb_retry_ = stepConfiguration.nb_retry_;
-  memory_max_ = stepConfiguration.memory_max_;
-  timeout_ = stepConfiguration.timeout_;
-  args_= stepConfiguration.args_;
+  throw std::runtime_error("Missing configuration key '" + key + "'");
+}
+
+static void ExtractArgsFromConfigStack(std::vector<rapidjson::Value const*> const& configurationsStack, 
+    std::unordered_map<std::string, std::string>& args) {
+  args.clear();
+  for(rapidjson::Value const* config : configurationsStack) {
+    if (config == nullptr) {
+      continue;
+    }
+    auto const argsField = config->FindMember("args");
+    if (argsField == config->MemberEnd()) {
+      continue;
+    }
+    if (!(argsField->value.IsObject())) {
+      throw std::runtime_error("'args' should be an object");
+    }
+    for (auto it = argsField->value.MemberBegin(); it != argsField->value.MemberEnd(); ++it) {
+      std::string const key = it->name.GetString();
+      if (!it->value.IsString()) {
+        throw std::runtime_error(std::string("'args.") + it->name.GetString() + "' should be a string");
+      }
+      args[key] = it->value.GetString();
+    }
+  }
+}
+
+static uint32_t ExtractNbRetryFromGroupConfig(rapidjson::Value const* configJSON, 
+    std::string const& configName) {
+  if (configJSON != nullptr) {
+    auto customField = configJSON->FindMember("custom");
+    if (customField != configJSON->MemberEnd()) {
+      if (!customField->value.IsObject()) {
+        throw std::runtime_error("invalid group 'custom' field, should be an object");
+      }
+      auto customConfigField = customField->value.FindMember(configName.c_str());
+      if (customConfigField != customField->value.MemberEnd()) {
+        if (!customConfigField->value.IsObject()) {
+          throw std::runtime_error("invalid group 'custom." + configName + "' field, should be an object");
+        }
+        auto nbRetryField = customConfigField->value.FindMember("nb_retry");
+        if (nbRetryField != customConfigField->value.MemberEnd()) {
+          if (!nbRetryField->value.IsUint()) {
+            throw std::runtime_error("invalid group 'custom." + configName + ".nb_retry' field, should be an unsigned integer");
+          }
+          return nbRetryField->value.GetUint();
+        }
+      }
+    }
+    auto nbRetryField = configJSON->FindMember("nb_retry");
+    if (nbRetryField != configJSON->MemberEnd()) {
+      if (!nbRetryField->value.IsUint()) {
+        throw std::runtime_error("invalid group 'nb_retry' field");
+      }
+      return nbRetryField->value.GetUint();
+    }
+  }
+  return 1;
+}
+
+void ns_Schedule::Step::ResetConfig(
+    std::unordered_map<std::string, rapidjson::Value const*> const& configurationsMap, 
+      std::vector<rapidjson::Value const*> const& configurationsJSON, 
+      rapidjson::Value const* configuration) {
+  std::vector<rapidjson::Value const*> configurationsStack = { &DefaultStepConfiguration() };
+  std::string configName;
+  rapidjson::Value const* overrideJSON = nullptr;
+  if (configuration != nullptr) {
+    if (configuration->IsString()) {
+      configName = configuration->GetString();
+    } else if (configuration->IsObject()) {
+      auto const override = configuration->FindMember("override");
+      auto const config = configuration->FindMember("configuration");
+      if ((config != configuration->MemberEnd()) || (override != configuration->MemberEnd())) { 
+        if (override == configuration->MemberEnd()) {
+          throw std::runtime_error("run entry 'configuration' requires an 'override'" );
+        }
+        if (!override->value.IsObject()) {
+          throw std::runtime_error("run entry 'override' should be an object");
+        }
+        overrideJSON = &override->value;
+
+        if (config == configuration->MemberEnd()) {
+          throw std::runtime_error("run entry 'override' requires a 'configuration'" );
+        }
+        if (!config->value.IsString()) {
+          throw std::runtime_error("run entry 'configuration' should be a string");
+        }
+        configName = config->value.GetString();
+      } else {
+        overrideJSON = configuration;
+      }
+    } else {
+      throw std::runtime_error("run entry should be a configuration name or an object");
+    }
+  }
+  if (!configName.empty()) {
+    auto it = configurationsMap.find(configName);
+    if (it != configurationsMap.end()) {
+      configurationsStack.push_back(it->second);
+    }
+  }
+  configurationsStack.insert(configurationsStack.end(), configurationsJSON.begin(), configurationsJSON.end());
+  if (overrideJSON != nullptr) {
+    configurationsStack.push_back(overrideJSON);
+  }
+
+  id_ = ReadConfigStack<std::string>(configurationsStack, "id");
+  nb_cores_ = ReadConfigStack<uint32_t>(configurationsStack, "nb_cores");
+  std::string timeoutStr = ReadConfigStack<std::string>(configurationsStack, "timeout");
+  timeout_ = ParseDurationToSeconds(timeoutStr);
+  uint64_t memory_core = ReadConfigStack<uint64_t>(configurationsStack, "memory_core");
+  uint64_t memory_consumption = ReadConfigStack<uint64_t>(configurationsStack, "memory_consumption");
+  std::string smt_mode = ReadConfigStack<std::string>(configurationsStack, "smt_mode");
+  ExtractArgsFromConfigStack(configurationsStack, args_);
+
+  if (id_.empty()) {
+    id_ = configName.empty() ? "." : configName;
+  }
+
+  memory_max_ = memory_core + (memory_consumption * timeout_);
 
   if (group_status_ != stepsGroup_None_) {
-    nb_retry_ = groupConfigurations.NbRetry(configName);
+    nb_retry_ = ExtractNbRetryFromGroupConfig(configurationsJSON[0], configName);
+  } else {
+    nb_retry_ = ReadConfigStack<uint32_t>(configurationsStack, "nb_retry");
   }
 
-  auto it = args_.find("SMT_MODE");
-  ns_Schedule::SMT::Mode parsed = ns_Schedule::SMT::Mode::UnSet;
-  if ((it != args_.end()) && ns_Schedule::SMT::Parse(it->second, parsed)) {
-    request_smt_mode_ = parsed;
+  request_smt_mode_ = task_->default_smt_mode_;
+  if (!smt_mode.empty()) {
+    SMT::Mode request_smt_mode = SMT::Mode::UnSet;
+    if (!ns_Schedule::SMT::Parse(smt_mode, request_smt_mode)) {
+      throw std::runtime_error("Step " + ID() + " error, invalid smt mode " + smt_mode);
+    }
+    if (request_smt_mode != SMT::Mode::UnSet) {
+      request_smt_mode_ = request_smt_mode;
+    }
   }
 }
 
@@ -519,4 +640,3 @@ uint64_t ns_Schedule::Step::StartMs() const {
 uint64_t ns_Schedule::Step::EndMs() const {
   return (state_ <= State::Running) ? 0 : ToMillis(time_points_[1]);
 }
-

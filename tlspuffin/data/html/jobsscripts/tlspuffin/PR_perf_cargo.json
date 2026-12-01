@@ -75,7 +75,7 @@
         "step": "TwinExperiment",
         "configuration": {
           "timeout": "70m",
-          "args": { "SMT_MODE": "pairs" }
+          "smt_mode" : "pairs"
         },
         "monitor": {
           "entry_point": "TwinExperimentMonitor",

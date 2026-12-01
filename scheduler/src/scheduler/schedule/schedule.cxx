@@ -120,12 +120,28 @@ uint64_t ns_Schedule::Schedule::AddTask(std::string const& name,
     std::string const& functions, 
     std::unordered_map<std::string, std::vector<uint8_t>>& files,
     std::unordered_map<std::string, std::string>& args, 
+    std::string const& replaceInJSONTaskRoot, 
     std::unordered_map<std::string, std::string>& runtimeConfig, 
     std::string const& user, std::string const& jobType) {
 
   if (stopping_.load()) {
     throw std::runtime_error(
         "The scheduler is stopping and cannot accept a task; try again once it is back up");
+  }
+
+  rapidjson::Document replaceInTaskRoot(rapidjson::kObjectType);
+  if (!replaceInJSONTaskRoot.empty()) {
+    replaceInTaskRoot.Parse(replaceInJSONTaskRoot.c_str());
+    if (replaceInTaskRoot.HasParseError()) {
+      throw std::runtime_error(
+          std::string("Parsing JSON Error : ") +
+          rapidjson::GetParseError_En(replaceInTaskRoot.GetParseError()) +
+          " byte " + std::to_string(replaceInTaskRoot.GetErrorOffset())
+      );
+    }
+    if (!replaceInTaskRoot.IsObject()) {
+      throw std::runtime_error("json to update task is expected as a JSON object");
+    }
   }
 
   std::string tasksList;
@@ -148,6 +164,7 @@ uint64_t ns_Schedule::Schedule::AddTask(std::string const& name,
   }
 
   rapidjson::Document stepsJSON;
+  rapidjson::Document::AllocatorType& alloc = stepsJSON.GetAllocator();
   stepsJSON.Parse(tasksList.c_str());
 
   if (stepsJSON.HasParseError()) {
@@ -160,12 +177,23 @@ uint64_t ns_Schedule::Schedule::AddTask(std::string const& name,
   if (!stepsJSON.IsObject()) {
     throw std::runtime_error("task is expected as a JSON object");
   }
+
+  for (auto it=replaceInTaskRoot.MemberBegin(); it!=replaceInTaskRoot.MemberEnd(); ++it) {
+    char const* fieldName = it->name.GetString();
+    auto dst = stepsJSON.FindMember(fieldName);
+    if (dst != stepsJSON.MemberEnd()) {
+      dst->value.CopyFrom(it->value, alloc);
+    } else {
+      stepsJSON.AddMember(rapidjson::Value(it->name, alloc), rapidjson::Value(it->value, alloc), alloc);
+    }
+  }
+
   if (stepsJSON.HasMember("launcher")) {
     throw std::runtime_error("task is expected as a JSON object without launcher field");
   }
 
   {
-    rapidjson::Document launcherJSON(&stepsJSON.GetAllocator());
+    rapidjson::Document launcherJSON(&alloc);
     auto const it = runtimeConfig.find("LAUNCHER");
     if (it != runtimeConfig.end()) {
       launcherJSON.Parse(it->second.c_str());
@@ -186,23 +214,19 @@ uint64_t ns_Schedule::Schedule::AddTask(std::string const& name,
         throw std::runtime_error(
             "runtime[RUNTIME_LAUNCHER]: a JSON object with a non-empty string project is expected");
       }
-      stepsJSON.AddMember("launcher", launcherJSON, stepsJSON.GetAllocator());
+      stepsJSON.AddMember("launcher", launcherJSON, alloc);
     }
   }
 
   ns_Schedule::Task* task = 
       tasksManager_.CreateTask(name, stepsJSON, functions, files, args, user, jobType, *this);
 
+  stepsJSON.RemoveMember("launcher");
   std::string taskFilePath = (config_.userPath_ / std::to_string(task->id_) / 
       std::string(std::to_string(task->id_) + ".json")).string();
-  std::ofstream taskFile(taskFilePath, std::ios::trunc);
-  if (!taskFile.is_open()) {
-    throw std::runtime_error(
-      "Unable to open file '" + taskFilePath + 
-      "': " + std::strerror(errno));
+  if (!SaveJSONFile(taskFilePath, stepsJSON, true)) {
+    throw std::runtime_error("Unable to write '" + taskFilePath + "'");
   }
-  taskFile << tasksList;
-  taskFile.close();
 
   lockThread_.lock();
 

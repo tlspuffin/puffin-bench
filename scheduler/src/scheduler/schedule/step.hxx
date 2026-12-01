@@ -3,7 +3,6 @@
 #include "task.hxx"
 #include "executor/executor.hxx"
 #include "executor/executors_provider.hxx"
-#include "step_configurations.hxx"
 #include "archiver.hxx"
 #include "monitor/task.hxx"
 #include "../../utils/logs.hxx"
@@ -47,27 +46,25 @@ public:
   };
 
   Step(Step const& source, uint64_t run_id, uint64_t attempt_id, 
-      std::list<ns_Schedule::Step*> dependFrom);
+    std::list<ns_Schedule::Step*> dependFrom);
   Step(Step const& source, uint64_t run_id, 
-      uint64_t rank_id, uint64_t attempt_id, uint64_t group_id, 
-      std::list<ns_Schedule::Step*> dependFrom, 
-      std::vector<rapidjson::Value const*> configurationStack, 
-      GroupStepConfigurations const& groupConfigurations, 
-      rapidjson::Value const* configuration);
+    uint64_t rank_id, uint64_t attempt_id, uint64_t group_id, 
+    std::list<ns_Schedule::Step*> dependFrom, 
+    std::unordered_map<std::string, rapidjson::Value const*> configurationsMap, 
+    std::vector<rapidjson::Value const*> configurationsJSON, 
+    rapidjson::Value const* configuration);
   Step(ns_Schedule::Task* task, std::string const& name, 
     uint64_t run_id, uint64_t step_id, uint64_t group_id, uint16_t group_status, 
     std::list<ns_Schedule::Step*> dependFrom, 
-    GroupStepConfigurations const& groupConfigurations, 
-    std::vector<rapidjson::Value const*> configurationStack, 
-    rapidjson::Value const* configuration,
+    std::vector<rapidjson::Value const*> configurationsJSON, 
     rapidjson::Value const* monitorJSON, rapidjson::Value const* streamsConfigJSON[2]);
   Step(ns_Schedule::Task* task, rapidjson::Value const& config, 
       struct UUIDDependencies& dependencies);
   ~Step();
 
-  void ReadFromTaskJSON(
-      std::vector<rapidjson::Value const*> configurationStack, 
-      GroupStepConfigurations const& groupConfigurations, 
+  void ResetConfig(
+      std::unordered_map<std::string, rapidjson::Value const*> const& configurationsMap, 
+      std::vector<rapidjson::Value const*> const& configurationsJSON, 
       rapidjson::Value const* configuration);
 
   uint64_t TaskID() const;

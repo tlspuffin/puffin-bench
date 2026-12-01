@@ -1,6 +1,5 @@
 #pragma once
 
-#include "step_configurations.hxx"
 #include "publish.hxx"
 #include "archiver.hxx"
 #include "ressources_summary.hxx"
@@ -43,8 +42,6 @@ public:
   std::filesystem::path monitors_path_;
 
   std::unordered_map<std::string, std::string> args_;
-
-  StepConfigurations configurations_;
 
   std::string executor_name_;
   ns_Executor::Executor* executor_;
