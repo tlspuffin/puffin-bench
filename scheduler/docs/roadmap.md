@@ -113,3 +113,37 @@ Additionally, path components are concatenated into the shell command without qu
 The aggregated **All** view compounds this on the request side: it issues one `tasks` call per user × job\_type pair, ten in flight at a time, and merges the responses client-side. Server side each of those calls also prunes stale entries and may rewrite `users.json` wholesale. That is correct under concurrency — `UsersAPI::UserTasks()` takes `lockDB_` shared to read and upgrades to a unique lock around `SaveNoLock()` — but the parallel calls serialise on that one mutex, and each rewrite covers the entire index rather than the pair that changed.
 
 **Improvement:** Add offset/limit (or a time range) to the tasks route and page the timeline against it — that bounds both the response size and the number of DOM nodes, and is the only option that also helps the server. Failing that, virtualising the board's timeline so only visible cards exist in the DOM is a client-side-only change that raises the ceiling without touching the API. The `users.json` rewrite is a throughput concern rather than a correctness one, and only becomes worth addressing if the user count grows enough for the aggregated view's ten concurrent calls to contend visibly.
+
+---
+
+## Artefacts — no way to declare one that may not exist
+
+**Current:** A step declares its artefacts with `CreateArtefact` (`functions.sh`) when it knows their path, usually at the
+start of the run, and `Local::SaveArtefacts()` moves them into the task's artefacts at the end of the step. A declared
+file that does not exist then is logged as an error (`LOGE` "Failed to move artefact: … (does not exist)"). Some files
+exist only sometimes: tlspuffin's `stats.json.1` (`PR_common.sh`, declared next to `stats.json`) is the copy of the
+previous `stats.json`, made only when that file grows too much and is truncated; most runs, the short ones in
+particular, never have it, and each of them logs that error.
+
+**Improvement:** Let `CreateArtefact` mark an artefact as optional (e.g. an `optional:1` field on its line, as the other
+`key:value` fields), and have `SaveArtefacts()` skip a missing optional artefact with a debug message only; a missing
+artefact that is not optional stays an error. Then mark `stats.json.1` optional in `PR_common.sh`.
+
+---
+
+## Step monitors — `monitor_count_` is dead code
+
+**Current:** The monitor mechanism works: `StartMonitor` (`functions.sh`) calls the step's monitor entry point every
+`interval`, writes its output to a temporary file and renames it into the monitors directory; `ns_Monitor::Monitor`
+sees the rename (inotify `IN_MOVED_TO`) and stores the content in the step's `message_from_run`, which the API and the
+board show while the step runs; `StopMonitor` makes a last call when the step ends, and `Monitor::Remove()` keeps that
+last message and deletes the file. But `Step::monitor_count_` is never incremented anywhere: it is only read back from
+the task JSON and written to it. So the delayed end of step in `Schedule::ScheduleLoop()` (a step with
+`monitor_count_ > 0` goes to `stepDelayedDelete`) and `ProcessDelayedCleanup()` never run; every finished step goes
+straight to `ManageEndOfStep()`. Nothing is lost today, because the last monitor call runs in the step's own process,
+before that process ends.
+
+**Options:**
+- Remove `monitor_count_`, its JSON field and the delayed cleanup, to reduce code surface.
+- Or wire it in, if a monitor ever runs outside the step's process (count the calls in flight, and delay the end of the
+  step until they finish).

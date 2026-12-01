@@ -40,7 +40,7 @@ It is built on Poco (HTTP server, TLS sockets, URI parsing), RapidJSON (all conf
                           │
                ┌──────────▼───────────────────────────────┐
                │  Task → Steps (DAG)                      │
-               │  StepConfigurations  Monitor::Task        │
+               │  Step configuration  Monitor::Task        │
                │  Publish (config, copied into ArchiveJob) │
                └──────────────────────────────────────────┘
 ```

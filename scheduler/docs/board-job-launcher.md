@@ -286,6 +286,7 @@ This part is real, current code (`ns_Server::RequestHandlerTaskNew::handleReques
 | `files[]` | no, repeatable | Extra files (patches, configs, etc.), keyed by their uploaded filename. |
 | `args[<KEY>]` | no, repeatable | Free-form key/value pairs, parsed by stripping the `args[...]` wrapper off each form field name. Duplicate keys throw a 500 (`"args[] value duplicate key found"`). These become the `${KEY}` substitution variables available inside the flow JSON. |
 | `runtime[<KEY>]` | no, repeatable | Field names `runtime[RUNTIME_<KEY>]`: the values of the `${RUNTIME_<KEY>}` placeholders of the flow JSON (`NB_RUN`, `NB_CORES`, `TIMEOUT`, `MEMORY_CORE`, `MEMORY_CONSUMPTION`, `RUN_SELECT`, `RUN_CONFIG`, `PRIORITY`), substituted textually before the flow JSON is parsed; and `runtime[RUNTIME_LAUNCHER]`, the record of the launcher, added to the task (above), not substituted. Duplicate keys throw the analogous 500. |
+| `update_task` | no | A JSON object whose fields replace (or add) the top-level fields of the flow JSON, after the substitution: e.g. `{"smt_mode": "one"}`, the CPU sharing chosen at launch (see `docs/api.md`). Only the root of the task, not the configuration of a step; not `launcher`. Given twice, or not an object: a 500. |
 
 On success the handler returns `{"success": true, "task_id": "<id>"}`; on any exception, HTTP 500 with
 `{"success": false, "error": "<message>"}`.

@@ -176,7 +176,7 @@ The only supported executor `type` is `1` (Local); any other value throws `"Exec
 |---|---|---|---|
 | `nbCores` / `excludeCores` | uint / array | `1` core, `excludeCores: [0]` | Together select which cores the executor may assign: start from all cores, keep `nbCores` of them, excluding the indices in `excludeCores`. Used only when `cores` is absent. `nbCores` is the default maximum of cores in use at once; the board's "change max" sets a temporary one. The tlspuffin deploy script writes 80 % of the machine's cores. |
 | `diskMinimumGB` | uint | `50` | Free space (GB) needed on the run and export storage to start a step; below it new steps wait, running ones go on; 0: no check. |
-| `smt` | string | `"pairs"` | How the CPUs of a step are chosen on a machine with hardware threads (SMT): `pairs`, whole physical cores, all their threads to the step (its clients share cores only with each other; the thread left by an odd number of CPUs is reserved and idle), on one NUMA node when possible; `one`, one thread per physical core, the others reserved and idle (each client alone on its core, twice the CPUs); `any`, logical CPUs whatever their cores (before 2026-10-09: two steps could share a physical core). A task can ask another mode with the argument `SMT_MODE`, and a step of a job's flow with `SMT_MODE` in its configuration args (`"configuration": {"args": {"SMT_MODE": "pairs"}}`), which comes first (e.g. tlspuffin's Perf runs, two per physical core). A pool without enough whole physical cores for a step (e.g. only the second threads of cores) gives it logical CPUs (`any`), recorded with the run. |
+| `smt` | string | `"pairs"` | How the CPUs of a step are chosen on a machine with hardware threads (SMT): `pairs`, whole physical cores, all their threads to the step (its clients share cores only with each other; the thread left by an odd number of CPUs is reserved and idle), on one NUMA node when possible; `one`, one thread per physical core, the others reserved and idle (each client alone on its core, twice the CPUs); `any`, logical CPUs whatever their cores (before 2026-10-09: two steps could share a physical core). `whole` is another name of `pairs`. A task can ask another mode with its `smt_mode` (in its flow JSON, or at launch with the `update_task` field of the submission, see [api.md](api.md)), and a step of a job's flow with `smt_mode` in its configuration (`"configuration": {"smt_mode": "pairs"}`), which comes first (e.g. tlspuffin's Perf runs, two per physical core); see [step-script-reference.md](step-script-reference.md). Before 2026-12, these were the arguments `SMT_MODE` of the task and of the step's configuration, no longer read. A pool without enough whole physical cores for a step (e.g. only the second threads of cores) gives it logical CPUs (`any`), recorded with the run. |
 | `cores` | array of uint | — | Alternative, explicit form: the exact list of core indices the executor may use (overrides `nbCores`/`excludeCores` when present). |
 | `scriptPath` | path | `scripts` | Directory containing `executor.sh` and `functions.sh`; must already exist (`canonical()`), the two scripts themselves are auto-extracted if missing. |
 | `logsSize` | uint | `16777216` (16 MiB) | Per-step in-memory output ring buffer size in bytes. |
@@ -185,6 +185,27 @@ The only supported executor `type` is `1` (Local); any other value throws `"Exec
 | `memMinimumRatio` | double | `0.15` | Minimum fraction of free memory that must remain available for a new step to be scheduled. |
 
 If `cores_.size()` or `nbCores` exceeds the number of cores actually present on the machine, `Validate()`/`DoLoad()` throws `"Config of Local executor requires more cores than system have"`.
+
+**Not supported:** CPUs put offline or online while the scheduler runs. It reads which CPUs are online, and the
+layout of their physical cores, once at start: a CPU taken offline during a run is not handled (a step may be given
+it); restart the scheduler after such a change.
+
+**In a container.** The scheduler is meant for the host, but a container that gives it what it needs works (e.g. a
+test bed: Ubuntu with systemd as PID 1, `docker run --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock`):
+- the host's own views: `/proc/stat`, `/proc/meminfo` and `/sys/devices/system/cpu` not virtualized (no LXCFS, which
+  renumbers the CPUs): the CPU numbers of `/proc/stat`, sysfs and `cpuset.cpus` must be the same;
+- a writable cgroup v2 of its own (`cgroupPath`, a delegated cgroup: `--cgroupns=private`), with the `cpuset`,
+  `memory` and `pids` controllers and `cgroup.kill` (Linux ≥ 5.14);
+- the system calls it uses (`close_range`, Linux ≥ 5.9), which a seccomp profile may refuse (`--privileged`: none);
+- no CPU or memory limit other than its configuration: it reads the CPUs and the memory of the host. With
+  `--cpuset-cpus`, give exactly those CPUs in `cores`; a `--memory` limit is not seen (`memMinimumRatio` counts the
+  host's memory);
+- systemd and sudo for the reservation of the CPUs of the steps (see "sudoers" below); without them, steps run without
+  it (a warning at start).
+
+The reservation then restricts the slices of the **container** only: the processes of the host (its users, other
+containers, the container engine) can still run on the CPUs of the steps, so runs that must be compared (Perf) need
+a host doing nothing else, or the scheduler on the host itself.
 
 ---
 

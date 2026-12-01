@@ -169,9 +169,11 @@ scheduling round).
 **Physical cores.** At start the executor reads the layout of the CPUs (`ns_System::CpuTopology`, sysfs: the
 threads of each physical core, `topology/thread_siblings_list`, and the NUMA node of each CPU). With hardware threads
 (SMT) a fuzzer client runs slower when the other thread of its physical core is busy (measured on cassis: ~22 %
-fewer execs/s for wolfSSL), so the mode of a step (`StepSmtMode()`: the argument `SMT_MODE` of the step, from its
-configuration args in the job's flow, for a job whose runs need a mode; else the task argument `SMT_MODE`; else the
-configuration's `smt`) decides how its CPUs are chosen:
+fewer execs/s for wolfSSL), so the mode of a step decides how its CPUs are chosen. It is resolved once, when the task is created
+(`Step::request_smt_mode_`): the `smt_mode` of the step's configuration in the job's flow, for a job whose runs need a
+mode; else the task's `smt_mode` (its flow JSON, or the `update_task` field of the submission); else the configuration's
+`smt`. `CanRun()` then sets it to `any` when the pool can never give the step whole physical cores (below). The modes
+(`whole` is another name of `pairs`):
 - `pairs` (default): whole physical cores, all their threads to the step, until it has its CPUs; the thread left by an
   odd number of CPUs is reserved and idle. A 3-CPU step consumes 4 CPUs.
 - `one`: one thread of each of N physical cores, the other threads reserved and idle. A 3-CPU step consumes 6 CPUs.
@@ -319,6 +321,12 @@ resolves the entry point to `<function>__Shutdown` (falling back to a clean exit
 does not exist) — this lets step scripts define a cleanup hook that only runs when a step is being
 torn down early.
 
+It is forked and set up like the run (`ForkStepProcess()` / `SyncForkedStepProcess()`, see `Execute()`): the step's
+cgroup is created again (it was removed with the killed session) with the step's `memory.max` and `cpuset.cpus`, and
+the process is pinned to the step's CPUs (`cores_`). The cleanup pass thus stays within the limits of the step (before
+2026-12: a cgroup without limits and the scheduler's CPUs). A failure before its `fork()` throws; after it, the
+`fe-` file is written and the cleanup pass does not run (its process never gets the go).
+
 ### Completion Detection (`CheckFinishedSteps`)
 
 ```
@@ -388,6 +396,12 @@ in-process. The whole step subtree is killed atomically via `cgroup.kill`. `Loca
 only enforces the CPU-load config threshold when the `cpuset` capability is **not** available —
 if cgroup CPU pinning is active, the scheduler trusts it to keep load bounded per job and skips the
 global CPU check.
+
+At stop, `~Local` removes `<cgroupPath_>/scheduler-<pid>/` and every cgroup below it
+(`ns_System::RemoveCgroupTree()`, `system/cpuset.cxx`): `1` to its `cgroup.kill` (whatever is left in the cgroups of
+the steps), then `rmdir` of each cgroup after its children (a cgroup with child cgroups or processes cannot be
+removed: `EBUSY`, retried for 2 s). Before 2026-12 only the root was removed, which failed when a task was still
+running (its cgroup left behind). Under systemd the service's cgroup is removed at stop anyway.
 
 Without cgroup access, termination falls back to `kill(-sid, SIGTERM)` then `kill(-sid, SIGKILL)`
 against the whole process group/session, and there is no hard memory cap — only the
