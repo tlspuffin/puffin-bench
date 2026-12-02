@@ -116,7 +116,7 @@ Full endpoint reference: [scheduler/docs/api.md](scheduler/docs/api.md).
 | `vendor` | flow JSON, per configuration | Vendor preset in format `library:version` (e.g. `wolfssl:wolfssl580-asan`). |
 | `experiment` | flow JSON, per configuration | Experiment name passed to `tlspuffin experiment`. |
 | `required_features` | flow JSON, per configuration | Extra cargo feature the `Experiment*` step requires present (e.g. `introspection`, used by every `PR_perf_cargo.json` entry). |
-| `SMT_MODE` | `args[SMT_MODE]` (launcher: **CPU sharing**) | How the scheduler chooses the CPUs of each run, see below; the machine's default (`smt` of the executor, `pairs`) when absent. Perf fixes its own. |
+| `smt_mode` | `update_task={"smt_mode": "…"}` (launcher: **CPU sharing**) | How the scheduler chooses the CPUs of each run (`pairs`, `one`, `any`), see below; the machine's default (`smt` of the executor, `pairs`) when absent. Perf fixes its own. Before 2026-12: `args[SMT_MODE]`, no longer read. |
 
 ### CPU sharing (hardware threads)
 

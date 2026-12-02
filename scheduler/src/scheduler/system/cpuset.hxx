@@ -18,4 +18,6 @@ std::string CpuList(std::vector<uint64_t> const& cpus);
 // writes the CPUs of a cgroup v2 (<cgroup>/cpuset.cpus); false when it cannot (no such cgroup, no cpuset controller)
 bool WriteCgroupCpus(std::filesystem::path const& cgroup, std::string const& cpus);
 
+bool RemoveCgroupTree(std::filesystem::path const& cgroup, std::string& error);
+
 }  // namespace ns_System

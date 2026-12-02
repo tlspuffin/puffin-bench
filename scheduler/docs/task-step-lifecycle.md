@@ -8,7 +8,7 @@ of **Steps**, each of which maps to a single bash function executed by an execut
 dependencies are satisfied, and archives the result once the last step of a task finishes.
 
 Source of truth for this document: `src/scheduler/schedule/task.hxx/.cxx`,
-`src/scheduler/schedule/step.hxx/.cxx`, `src/scheduler/schedule/step_configurations.hxx/.cxx`,
+`src/scheduler/schedule/step.hxx/.cxx`,
 `src/scheduler/schedule/tasksmanager.hxx/.cxx`, `src/scheduler/schedule/schedule.cxx`.
 
 ---
@@ -52,7 +52,7 @@ executes — not at task-creation time.
 | `root_steps_` | `list<Step*>` | Entry points (no dependencies) |
 | `args_` | `unordered_map` | Global key/value parameters, merged with the JSON `args` block |
 | `argsToUpdate_` | `unordered_map` | Pending args queued by `PATCH /api/task/<id>/args`, merged into `args_` by `Task::ApplyPendingArgs()` (guarded by `argsMutex_`) — see "Task Args" below |
-| `configurations_` | `StepConfigurations` | Named step configuration profiles with defaults |
+| `default_smt_mode_` | `SMT::Mode` | The task's `smt_mode` (flow JSON or `update_task`), `UnSet` when absent |
 | `state_` | `Task::State` | `Pending`, `Running`, `Done`, `Cancelled` |
 | `publish_` | `Publish` | Result publication config (server, storage path, goal) |
 | `publish_link_` | string | View URL built from `publish_.ViewLink()` after archival |
@@ -150,8 +150,8 @@ disabled** — see "State Persistence and Reload" below.
 Each Step carries two identifiers:
 - `uint64_t uuid_` — globally unique, assigned from a static `std::atomic<uint64_t> next_uuid_`
   counter at construction.
-- `std::string id_` — the configuration name/id resolved by `StepConfigurations` (informational,
-  not unique).
+- `std::string id_` — the name of the step's configuration, resolved by `Step::ResetConfig()`
+  (`THEJOB_STEP_ID`; informational, not unique).
 
 Hierarchical coordinates:
 
@@ -277,7 +277,8 @@ back into `Schedule::steps_` right before the just-removed step's position, maki
 | `args_` | `unordered_map` | Step-local key/value parameters (from configuration + `run` override) |
 | `nb_cores_` | uint32_t | CPU cores requested |
 | `nb_retry_` | uint32_t | Number of attempts pre-generated for this logical step |
-| `memory_max_` | uint64_t | cgroup `memory.max` in bytes (derived, see StepConfigurations) |
+| `memory_max_` | uint64_t | cgroup `memory.max` in bytes (derived, see Step Configuration) |
+| `request_smt_mode_` | `SMT::Mode` | How its CPUs are chosen, resolved once at task creation (see Step Configuration) |
 | `timeout_` | uint64_t | Execution timeout in seconds (0 = unlimited) |
 | `stdout_`, `stderr_` | path | `<logs_path_>/stdout.<ID>.txt` / `stderr.<ID>.txt` |
 | `monitor_` | `shared_ptr<ns_Monitor::Task>` | Optional periodic monitor configuration |
@@ -293,27 +294,36 @@ At step end, `Local::EndRun()` reads the file `THEJOB_USER_STATE_FILE` (path inj
 `Step::SetUserRunState()`. It is serialised into `Step::ToJSON()` as `"user_run_state"` and
 exposed through the running-steps API.
 
-### Step Configuration (`StepConfigurations`)
+### Step Configuration
 
-`Task::configurations_` holds named profiles read from the flow JSON's `configurations` block, via
-`StepConfigurations::ReadFromTaskJSON()`. At step creation, `Step::ReadFromTaskJSON()` calls
-`StepConfigurations::MakeWithOverrides(name, stack)`, which merges in order:
+`Task::CreateStepsFromJson()` keeps pointers into the flow JSON: the named configurations
+(`configurations`, by name), the group's `configuration` and the step's `configuration` (both must be
+objects). `Step::ResetConfig()` resolves the configuration of each rank from a stack of JSON objects,
+each field taken from the last level that sets it (`ReadConfigStack()`), `args` merged key by key
+(`ExtractArgsFromConfigStack()`):
 
-1. The built-in default (`nb_cores=1, nb_retry=1, timeout=0`, no memory limit).
-2. The named configuration (`configurations_.find(name)`) if the step references one by name.
-3. Every entry in the `overrides` stack, applied in order — group-level `configuration`, then
-   step-level inline `configuration`, then (pushed last, so highest priority) the per-`run`
-   override object.
+1. The defaults (`DefaultStepConfiguration()`: `nb_cores=1, nb_retry=1, timeout="0s"`, no memory limit,
+   no `smt_mode`).
+2. The named configuration, if the `run` entry names one that `configurations` defines (a name it does
+   not define is only a label: the step's `id_` and its key in the group's `custom`).
+3. The group's `configuration`.
+4. The step's `configuration`.
+5. The `run` entry: its `override`, or the inline object.
 
-`memory_max_` is derived, not set directly: `memory_core + memory_consumption * timeout`.
+A field with a wrong type throws (the task is refused). `memory_max_` is derived, not set directly:
+`memory_core + memory_consumption * timeout`. `id_` is the `id` field, else the configuration's name,
+else `.`. `request_smt_mode_` is the `smt_mode` field, else the task's (`default_smt_mode_`); then
+`Executor::CanRun()` sets it to the mode the executor will use (the executor's `smt` when unset, `any`
+when it can never give the step whole physical cores). A step without `run` is resolved with levels
+1, 3 and 4.
 
 #### `nb_retry` inside a group
 
-Outside a group, `nb_retry_` follows the merge above unmodified. **Inside** a group
-(`group_status_ != stepsGroup_None_`), `Step::ReadFromTaskJSON()` immediately overwrites the
-merged `nb_retry_` with `GroupStepConfigurations::NbRetry(configName)` — any `nb_retry` set in the
-step's own `configuration` block is silently discarded in favor of the group's `configuration` /
-`configuration.custom.<name>` value.
+Outside a group, `nb_retry_` follows the merge above. **Inside** a group
+(`group_status_ != stepsGroup_None_`), it comes from the group's `configuration` only
+(`ExtractNbRetryFromGroupConfig()`): `custom.<configuration name>.nb_retry`, else `nb_retry`, else 1 —
+any `nb_retry` of the step, of a named configuration or of a `run` entry is ignored, since the attempts
+of a rank are linked between the steps of the group.
 
 #### Retries and `run` — static structure
 
@@ -388,7 +398,7 @@ entirely in the executor, see [executor.md](executor.md).
 ## Task JSON Format (flow definition, submitted by client)
 
 Top-level keys: `name`, `publish`, `configurations` (optional), `flow`, `priority` (optional),
-`args` (optional), `executor_name` (optional), `duration_context` (optional, see "Estimated start
+`args` (optional), `executor_name` (optional), `smt_mode` (optional), `duration_context` (optional, see "Estimated start
 and end times" below). A top-level `launcher` key is refused: the task's `launcher` comes from the
 `runtime[RUNTIME_LAUNCHER]` field of the submission (see [board-job-launcher.md](board-job-launcher.md)).
 

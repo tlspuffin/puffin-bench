@@ -10,10 +10,10 @@
 #include <iostream>
 #include <fstream>
 #include <tuple>
+#include <unordered_map>
 #include <unistd.h>
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
-#include "../../system/cpu_topology.hxx"
 
 ns_Executor::Config::Config(enum ns_Executor::Config::Type type, std::string const& name) 
     : type_(type), name_(name)
@@ -46,19 +46,44 @@ void ns_Executor::Config::Save(std::string const& name, rapidjson::Value& doc,
   doc.AddMember(rapidjson::Value(name.c_str(), alloc), node, alloc);
 }
 
-static ns_Executor::LocalConfig defaultLocalConfig("local");
-
 ns_Executor::LocalConfig::LocalConfig(std::string const& name) 
-    : Config(Config::Type::Local, name), nbCores_(1), cores_(), 
-    scriptPath_("scripts"), logsSize_(16*1024*1024), 
+    : Config(Config::Type::Local, name), nbCores_(0), 
+    cores_(), scriptPath_("scripts"), logsSize_(16*1024*1024), 
     //cgroupPathSymbolic_("/sys/fs/cgroup/user.slice/user-${euid}.slice/user@${euid}.service/"),
     cgroupPathSymbolic_("/sys/fs/cgroup/scheduler.service"), 
-    cgroupPath_(), cpuMaxLoad_(90), memMinRatio_(0.15), diskMinimumGB_(50), smt_("pairs")
+    cgroupPath_(), cpuMaxLoad_(90), memMinRatio_(0.15), diskMinimumGB_(50), 
+    defaultSMTMode_(ns_Schedule::SMT::Mode::Whole)
 {
-  uint64_t maxNbCores = ns_System::CoreStats::NbCores();
+  uint64_t maxNbCores = ns_System::CoresStats::NbCores();
+
+  ns_System::CoresTopology coresTopology = ns_System::CoresTopology(maxNbCores);
+  nbCores_ = ns_System::CoresTopology::NbThreadPerCore();
+
   cores_.assign(maxNbCores, true);
-  if (maxNbCores > 1) {
-    cores_[0] = false;
+  if (ns_System::CoresTopology::NbCPU() > 1) {
+    auto const& nodes = coresTopology.Nodes();
+    std::unordered_map<int64_t, std::vector<int64_t>> coresByCPU;
+    int64_t cpuID = -1;
+    for (ns_System::CoresTopologyView::sNumaInfos const& node : nodes) {
+      if (node.id != 0) {
+        continue;
+      }
+      for (auto const& [_, threads] : node.cores) {
+        for(ns_System::CoresTopologyView::sCoreInfos const& thread : threads) {
+          if (thread.id == 0) {
+            cpuID = thread.cpuID;
+          }
+          coresByCPU[thread.cpuID].push_back(thread.id);
+        }
+      }
+    }
+    if (cpuID != -1) {
+      for(int64_t core : coresByCPU[cpuID]) {
+        if ((core >= 0) && (core < ((int64_t)cores_.size()))) {
+          cores_[core] = false;
+        }
+      }
+    }
   }
 
   std::string uid = std::to_string(geteuid());
@@ -67,14 +92,19 @@ ns_Executor::LocalConfig::LocalConfig(std::string const& name)
 }
 
 void ns_Executor::LocalConfig::Validate(bool forceInstall) const {
-  uint64_t maxNbCores = ns_System::CoreStats::NbCores();
+  uint64_t maxNbCores = ns_System::CoresStats::NbCores();
   if ((cores_.size() > maxNbCores) || ((nbCores_ > maxNbCores))) {
     throw std::runtime_error("Config of Local executor requires more cores than system have (" + 
         std::to_string(maxNbCores) + ")");
   }
-  ns_System::SmtMode smtMode;
-  if (!ns_System::ParseSmtMode(smt_, smtMode)) {
-    throw std::runtime_error("Config of Local executor: smt must be \"pairs\", \"one\" or \"any\", not \"" + smt_ + "\"");
+  if (defaultSMTMode_ == ns_Schedule::SMT::Mode::UnSet) {
+    throw std::runtime_error("Config of Local executor: smt must be \"whole\", (aka \"pairs\"), \"one\" or \"any\"");
+  }
+  uint64_t const threadsPerCore = ns_System::CoresTopology::NbThreadPerCore();
+  if ((nbCores_ != 0) && (nbCores_ < threadsPerCore)) {
+    LOGW << "Config of Local executor: nbCores " << nbCores_ << 
+        " is less than a physical core (" << threadsPerCore <<
+        " threads): steps in whole (pairs) or one mode cannot run" << Log::Flags::End;
   }
   auto discard = std::filesystem::canonical(scriptPath_);
   for(auto const& [ file, data, size ] : {
@@ -97,7 +127,9 @@ void ns_Executor::LocalConfig::Validate(bool forceInstall) const {
 }
 
 void ns_Executor::LocalConfig::DoLoad(rapidjson::Value const& node) {
-  uint64_t maxNbCores = ns_System::CoreStats::NbCores();
+  static ns_Executor::LocalConfig defaultLocalConfig("local");
+
+  uint64_t maxNbCores = ns_System::CoresStats::NbCores();
   nbCores_ = 0;
   cores_.clear();
   if (node.HasMember("cores") && node["cores"].IsArray()) {
@@ -140,11 +172,8 @@ void ns_Executor::LocalConfig::DoLoad(rapidjson::Value const& node) {
       cores_[coreIndex] = false;
     }
   } else {
-    nbCores_ = 1;
-    cores_.assign(maxNbCores, true);
-    if (maxNbCores > 1) {
-      cores_[0] = false;
-    }
+    nbCores_ = defaultLocalConfig.nbCores_;
+    cores_ = defaultLocalConfig.cores_;
   }
   scriptPath_ = std::filesystem::weakly_canonical(
       GetOrDefault<std::string>(node, "scriptPath", defaultLocalConfig.scriptPath_))
@@ -158,7 +187,9 @@ void ns_Executor::LocalConfig::DoLoad(rapidjson::Value const& node) {
   cpuMaxLoad_ = GetOrDefault(node, "cpuMaxLoad", defaultLocalConfig.cpuMaxLoad_);
   memMinRatio_ = GetOrDefault(node, "memMinimumRatio", defaultLocalConfig.memMinRatio_);
   diskMinimumGB_ = GetOrDefault(node, "diskMinimumGB", defaultLocalConfig.diskMinimumGB_);
-  smt_ = GetOrDefault<std::string>(node, "smt", defaultLocalConfig.smt_);
+  ns_Schedule::SMT::Parse(
+      GetOrDefault<std::string>(node, "smt", ns_Schedule::SMT::Label(defaultLocalConfig.defaultSMTMode_)), 
+      defaultSMTMode_);
 }
 
 void ns_Executor::LocalConfig::DoSave(rapidjson::Value& node, 
@@ -191,5 +222,7 @@ void ns_Executor::LocalConfig::DoSave(rapidjson::Value& node,
   node.AddMember("cpuMaxLoad", cpuMaxLoad_, alloc);
   node.AddMember("memMinimumRatio", memMinRatio_, alloc);
   node.AddMember("diskMinimumGB", diskMinimumGB_, alloc);
-  node.AddMember("smt", rapidjson::Value(smt_.c_str(), alloc), alloc);
+  node.AddMember("smt", 
+      rapidjson::Value(ns_Schedule::SMT::Label(defaultSMTMode_).c_str(), alloc), 
+      alloc);
 }

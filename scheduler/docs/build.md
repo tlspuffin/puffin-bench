@@ -24,6 +24,14 @@ All dependencies except OpenSSL are cloned from their upstream git repositories 
 
 There is no `install()` target — nothing runs `cmake --install`. Deployment is manual: copy the built binary, a `config.json`, and (for systemd) the files under `samples/system/` to the target host. See `docs/configuration.md`.
 
+## Compile-time options
+
+Defines passed to the compiler (e.g. `cmake -B build -DCMAKE_CXX_FLAGS=-DSCHEDULER_SORT_CORES_FROM_LOAD`):
+
+| Define | Effect |
+|---|---|
+| `SCHEDULER_SORT_CORES_FROM_LOAD` | the threads of each physical core given to a step (`pairs`, `one`) by load, the least loaded first, instead of by number (default, as PR 13): `one` then gives the least loaded thread, see `executor.md` |
+
 ## External Dependencies
 
 | Library | Version (git tag) | Mode |

@@ -46,9 +46,9 @@ src/scheduler/
 ├── schedule/                   Core scheduling engine
 │   ├── schedule.hxx/cxx        Schedule     — main loop, step dispatch
 │   ├── task.hxx/cxx            Task         — workflow container
-│   ├── step.hxx/cxx            Step         — single executable unit, state machine
+│   ├── step.hxx/cxx            Step         — single executable unit, state machine; resolves its configuration (ResetConfig)
+│   ├── smt.hxx                 SMT          — CPU sharing modes (pairs/whole, one, any)
 │   ├── tasksmanager.hxx/cxx    TasksManager — task registry + ID assignment + state serialization
-│   ├── step_configurations.hxx/cxx  StepConfigurations / GroupStepConfigurations
 │   ├── config.hxx/cxx          Schedule::Config (paths, executors_, publishers_)
 │   ├── archiver.hxx/cxx        Archiver     — background archive-creation thread (shells out to `zip`)
 │   ├── folder_remover.hxx/cxx  FolderRemover — background removal of the run folders of finished tasks
@@ -171,7 +171,7 @@ The central scheduling engine. Implements `ExecutorsProvider`. Owns `TasksManage
 
 ## `Task` (`schedule/task.hxx` / `.cxx`)
 
-Workflow container. `id_` is a `uint64_t` assigned by `TasksManager::CreateTask()` as the submission time in milliseconds since epoch (monotonically bumped if two tasks land in the same millisecond). Holds `root_steps_` (the DAG entry points), `configurations_` (`StepConfigurations`), `args_`, `publish_` (a `Publish` config copy), `executor_`/`executor_data_`, and per-task filesystem paths (`run_root_path_`, `logs_path_`, `artefacts_path_`, ...). Two constructors: one builds a task from a submitted flow JSON (`CreateStepsFromJson`), the other rebuilds a task from a previously-serialized JSON blob (used by the disabled crash-recovery path). `FinalizeAndArchive()` moves `logs/`/`artefacts/` into the export directory, writes the task JSON snapshot, and returns an `ArchiveJob` for the `Archiver` — or, if the task never left `Pending`, just deletes the run folders (`DeleteRunFolders()`) and returns early. `args_` can be updated at runtime via `UpdateArgs()`/`ApplyPendingArgs()` (queued in `argsToUpdate_`, applied around the next unique step) — see [task-step-lifecycle.md](task-step-lifecycle.md).
+Workflow container. `id_` is a `uint64_t` assigned by `TasksManager::CreateTask()` as the submission time in milliseconds since epoch (monotonically bumped if two tasks land in the same millisecond). Holds `root_steps_` (the DAG entry points), `default_smt_mode_` (its `smt_mode`), `args_`, `publish_` (a `Publish` config copy), `executor_`/`executor_data_`, and per-task filesystem paths (`run_root_path_`, `logs_path_`, `artefacts_path_`, ...). Two constructors: one builds a task from a submitted flow JSON (`CreateStepsFromJson`), the other rebuilds a task from a previously-serialized JSON blob (used by the disabled crash-recovery path). `FinalizeAndArchive()` moves `logs/`/`artefacts/` into the export directory, writes the task JSON snapshot, and returns an `ArchiveJob` for the `Archiver` — or, if the task never left `Pending`, just deletes the run folders (`DeleteRunFolders()`) and returns early. `args_` can be updated at runtime via `UpdateArgs()`/`ApplyPendingArgs()` (queued in `argsToUpdate_`, applied around the next unique step) — see [task-step-lifecycle.md](task-step-lifecycle.md).
 
 ---
 

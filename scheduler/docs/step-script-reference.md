@@ -51,7 +51,7 @@ Before running the step function, the local executor (`src/scheduler/schedule/ex
 | `THEJOB_API_URL` | Base API URL configured on the server |
 | `THEJOB_TASK_ID` | Numeric task ID |
 | `THEJOB_STEP_UUID` | This step's unique UUID |
-| `THEJOB_STEP_ID` | Step string ID, `"<step_id>-<rank_id>-<attempt_id>"` (e.g. `"0-0-0"`) |
+| `THEJOB_STEP_ID` | The name of the step's configuration, not unique: the `id` of its configuration when one sets it, else the name of the configuration its `run` entry names (e.g. `"Conf_A"`), else `unnamed`. The `"<step_id>-<rank_id>-<attempt_id>"` identifier (e.g. `"0-0-0"`) names its log files but is not given to the step |
 | `THEJOB_STEP_NUMID` | Step numeric index in the flow |
 | `THEJOB_STEP_RANK_ID` | Rank within a fan-out (`run`) — 0 for non-fanned-out steps |
 | `THEJOB_STEP_ATTEMPT_ID` | Retry attempt number, 0-based |
@@ -65,7 +65,7 @@ Before running the step function, the local executor (`src/scheduler/schedule/ex
 | `THEJOB_CORES` | Comma-separated list of assigned CPU core indices (e.g. `"2,3,4,5"`) |
 | `THEJOB_NB_CORES` | Number of assigned cores; computed by `executor.sh` itself by counting `THEJOB_CORES` entries (not sent by the C++ side) |
 | `THEJOB_CORES_IDLE` | The other threads of the physical cores of `THEJOB_CORES`, reserved by the step and left idle (CPU sharing `pairs` with an odd number of CPUs, `one`); empty otherwise |
-| `THEJOB_SMT_MODE` | How the CPUs were chosen: `pairs` (whole physical cores), `one` (one thread per physical core) or `any` (logical CPUs); `SMT_MODE` of the step's configuration args, else of the task, else the executor's `smt` (see [executor.md](executor.md)) |
+| `THEJOB_SMT_MODE` | How the CPUs were chosen: `pairs` (whole physical cores), `one` (one thread per physical core) or `any` (logical CPUs); `smt_mode` of the step's configuration, else the task's `smt_mode`, else the executor's `smt` (see [executor.md](executor.md)) |
 | `THEJOB_SERVER_PORT` | Port of the local cache HTTP server (`http://localhost:${THEJOB_SERVER_PORT}/api/cache`) |
 
 ### Control
@@ -280,6 +280,8 @@ Experiment__Shutdown() {
 
 - If `<FunctionName>__Shutdown` is not defined, `executor.sh` exits `0` silently — no error.
 - The shutdown variant runs in a **new** process, not the original step's shell. There is no shared in-memory state; coordinate only through the filesystem.
+- It runs **within the limits of the step**: its CPUs (`THEJOB_CORES`, affinity and `cpuset.cpus`) and its cgroup with the same `memory.max`. A cleanup heavier than the step (compressing a corpus, a report) is slowed by them, or killed when it needs more memory than the step's limit. (Before 2026-12 it ran in a cgroup without limits, on the scheduler's CPUs.)
+- It runs when the scheduler cancels the step or its timeout expires, **not when the scheduler's service is stopped**: systemd then kills every process of the service at once, steps included (`KillMode=control-group`, the default). A cleanup that must happen whatever ends the step (e.g. removing System V IPC segments) cannot rely on it.
 
 ---
 
@@ -350,6 +352,7 @@ Build() {
 | `flow` | yes | Array describing the step DAG (see below) |
 | `priority` | no | `int64`; higher runs sooner. Often supplied as `${RUNTIME_PRIORITY}` |
 | `configurations` | no | Object of named, reusable `configuration` blocks, referenced from `run` |
+| `smt_mode` | no | How the CPUs of the task's steps are chosen (`pairs`, also written `whole`; `one`; `any`), unless a step's configuration sets its own; absent: the executor's `smt` (see [executor.md](executor.md)). An invalid value refuses the task. The board's launcher sets it with the `update_task` field of the submission (see [api.md](api.md)) |
 | `publish` | no | `{ "server": "<publisher name>", "storage": "...", "goal": "...", "check_server_certificat": bool }` |
 | `duration_context` | no | Which runs of this job are expected to last the same, for the estimated times (see [task-step-lifecycle.md](task-step-lifecycle.md), "Estimated start and end times"). `${VAR}` placeholders resolve against the task's `args[KEY]`, e.g. `"${COMMIT_ID}"`: runs of the same commit. `""`: no such runs (estimates from all the runs of a step). Absent: the runs with exactly the same task arguments |
 
@@ -420,22 +423,34 @@ Group example (`samples/jobs/tests/test_steps_group.json`):
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `id` | string | Name for this configuration (defaults to the step name) |
-| `executor_name` | string | Executor backend to use |
-| `nb_cores` | uint32 | CPU cores to assign |
-| `nb_retry` | uint32 | Number of attempts |
-| `timeout` | duration string (`"30s"`, `"2m"`, `"3h"`) | Step timeout |
-| `memory_core` / `memory_consumption` | uint64 | cgroup memory hints |
-| `args` | object | Step arguments, become shell variables (see above) |
-| `custom` | object, keyed by config name | Per-named-config overrides, e.g. `"custom": {"Conf_A": {"nb_retry": 3}}` |
+| `id` | string | The step's `THEJOB_STEP_ID` (default: the name of the configuration its `run` entry names, else `unnamed`) |
+| `nb_cores` | uint32 | CPU cores to assign (default 1) |
+| `nb_retry` | uint32 | Number of attempts (default 1); in a group, only the group's (below) |
+| `timeout` | duration string (`"30s"`, `"2m"`, `"3h"`) | Step timeout (default `"0s"`: none) |
+| `memory_core` / `memory_consumption` | uint64 | Memory limit of the step (cgroup `memory.max`, bytes): `memory_core + memory_consumption × timeout` in seconds; 0 (default): no limit |
+| `smt_mode` | string | How the CPUs of the step are chosen (`pairs`, also written `whole`; `one`; `any`), before the task's `smt_mode` and the executor's `smt`; e.g. tlspuffin's `TwinExperiment` (Perf) fixes its own. An invalid value refuses the task |
+| `args` | object of strings | Step arguments, become shell variables (see above); merged key by key between the levels below |
+| `custom` | object, keyed by configuration name | Group configuration only: the `nb_retry` of the ranks of one configuration, e.g. `"custom": {"Conf_A": {"nb_retry": 3}}` |
+
+A field with a wrong type (e.g. `"nb_cores": "4"`, `"timeout": 60`, an `args` value that is not a string) refuses the task.
 
 ### `run` — fanning a step out into ranks
 
 `run` is an array; each entry becomes one rank (`THEJOB_STEP_RANK_ID`) of the step, all running the same function:
-- a plain string names a top-level `configurations` entry: `"run": ["Conf_Base", "Conf_Fast"]`;
-- an inline object supplies ad-hoc overrides: `"run": [{"args": {"source": "inline"}}]`;
-- `{"configuration": "<name>", "override": {"args": {...}}}` starts from a named configuration and overrides specific fields (the `override` wins over the named configuration, which wins over the step/group-level `configuration`);
-- each run entry may set its own `nb_retry`.
+- a plain string names a top-level `configurations` entry: `"run": ["Conf_Base", "Conf_Fast"]`. A name that `configurations` does not define is only a label: the rank's `THEJOB_STEP_ID` and its key in the group's `custom` (e.g. `samples/jobs/tests/test_steps_group.json`);
+- an inline object is a configuration of its own: `"run": [{"args": {"source": "inline"}}]`;
+- `{"configuration": "<name>", "override": {"args": {...}}}` uses a named configuration and overrides some of its fields; both keys are required (one without the other refuses the task).
+
+`"run": []` runs the step (or the group) once per entry of `configurations`, as if each name were listed.
+
+**Merge order.** The configuration of a rank is built field by field, each level replacing the fields it sets (`args` key by key) of the levels before it:
+1. the defaults (above);
+2. the named configuration of the `run` entry, if any;
+3. the group's `configuration`;
+4. the step's `configuration`;
+5. the `run` entry itself: its `override`, or the inline object.
+
+The group and the step thus win over a named configuration: a field that must come from the named configurations must not be set by the group or the step. **In a group**, `nb_retry` comes from the group only, since the attempts of a rank are linked between its steps: `custom.<configuration name>.nb_retry`, else the group's `nb_retry`, else 1 (an `nb_retry` of the step, of a named configuration or of a `run` entry is ignored there).
 
 See `samples/jobs/tests/test_config_override.sh`/`.json` for a complete illustration of this merge order, and `samples/jobs/tests/test_heavy_stdout.json` for fanning one step over several named `configurations` entries.
 

@@ -75,3 +75,27 @@ std::system(("cd " + binaryPath.string() + "; ./scheduler " + (override ? "--for
 **Problem:** After rebuilding `installer` with newer sibling binaries, re-running it without `--force-files` silently leaves the old binaries in place (the intended idempotent behavior for configs, but easy to assume also refreshes binaries). There's also no way to detect that a config file was hand-edited on disk and diverges from what the current template would produce.
 
 **Improvement:** Print a clear "N files already exist and were left untouched (use --force-files to overwrite)" summary at the end of a run, so an upgrade attempt that changed nothing is visibly different from a fresh install.
+
+---
+
+## Objectives — the bug registry is outside the staleness of the reports
+
+**Current:** `objectives_report.sh --all` makes the reports first: `Verdicts` writes into each report the verdicts of
+`report_verdicts.js`, which reads the registry of the bugs found so far (`known_bugs.json`) as the previous pass left
+it; `TaskLinks` then writes the History buttons (`task_links.json`) from those verdicts; only then does
+`known_bugs.js` rebuild the registry. `AllTasks` makes a report again when it is older than its export, the scripts,
+the targets, the witness stacks or the latest catalogue, but not the registry. The objectives pages read the current
+registry in the browser, so the History and the pages can differ for good:
+- no registry yet (a new install, or the first pass after the deployment of this feature): `NewBugs` marks no bug of
+  a targeted configuration as new, and those reports are not made again later;
+- the same new bug in two tasks of one pass: both are recorded as new, the pages say it of the first one only;
+- the first task that had a bug deleted: a later one becomes the first in the registry, its recorded verdict is not
+  updated.
+
+Only the History's 🚨 and level are affected, not the results; `check_verdicts.py` logs the differences after each
+`--all`. Until a fix, a deployment runs `--all`, touches `tools/report_verdicts.js` and runs `--all` again, so that the
+second pass has the registry.
+
+**Improvement:** Write `known_bugs.json` to a temporary file and replace it only when its content changes (as
+`witness_frames.json` already is), and add it to the staleness of `AllTasks`: the reports then converge in one more
+pass. Each new bug would make every report again; limit that to the reports of the libraries whose entries changed.

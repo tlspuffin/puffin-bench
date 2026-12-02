@@ -6,7 +6,11 @@ Experiment () {
 
   local status=1
   (( tlspuffin_killed == 0 )) && {
-    status=$( ExperimentCheckRun "${tlspuffin_pid}" "${stats}" )
+    ( ExperimentCheckRun "${tlspuffin_pid}" "${stats}" )
+    status=$?;
+    wait "${tlspuffin_pid}" 2> /dev/null;
+    local fuzzer=$?;
+    (( fuzzer != 0 )) && status=${fuzzer};
   }
 
   return ${status}
@@ -23,7 +27,11 @@ ExperimentWithCargo () {
 
   local status=1
   (( tlspuffin_killed == 0 )) && {
-    status=$( ExperimentCheckRun "${tlspuffin_pid}" "${stats}" )
+    ( ExperimentCheckRun "${tlspuffin_pid}" "${stats}" );
+    status=$?;
+    wait "${tlspuffin_pid}" 2> /dev/null;
+    local fuzzer=$?;
+    (( fuzzer != 0 )) && status=${fuzzer};
   }
 
   return ${status}
@@ -73,7 +81,7 @@ SummaryRun () {
 
 # ── Perf runs: one build per library, two runs per physical core ──
 # BuildOnce builds the library once (ForcedBuild, in SharedBuildDir) for all the runs of the task. Each TwinExperiment
-# step holds the 2 threads of one physical core (SMT_MODE=pairs, set by the job's flow) and runs two independent
+# step holds the 2 threads of one physical core (smt_mode=pairs, set by the job's flow) and runs two independent
 # one-client fuzzers of that build, one per thread, started together and stopped together (the step's timeout),
 # recorded as runs 2k and 2k+1 (k: the attempt of the step), each in its own folder (twin0, twin1). On the same cores,
 # twice as many runs as one 2-client run per core, all with the same neighbour: a smaller change is seen (a run
@@ -128,9 +136,16 @@ TwinRun() {
   [ -r ./.unsupported ] && { echo "Skipped: $( < ./.unsupported )"; return 0; }
   local pid=0 killed=0 stats=''
   TwinLaunch pid killed stats || return 1
-  # (ExperimentCheckRun prints nothing on stdout: its exit status, the fuzzer's when it had to end it, is the result)
+  # (the result: the fuzzer's exit status, reaped here once ExperimentCheckRun let it end or ended it; no subshell:
+  # TwinRun already runs in its twin's subshell, which the renice of ExperimentCheckRun may lower)
   local status=1
-  (( killed == 0 )) && { ExperimentCheckRun "${pid}" "${stats}"; status=$?; }
+  (( killed == 0 )) && { 
+    ExperimentCheckRun "${pid}" "${stats}" "${BASHPID}";
+    status=$?;
+    wait "${pid}" 2> /dev/null;
+    local fuzzer=$?;
+    (( fuzzer != 0 )) && status=${fuzzer};
+  }
   # ended before the step's timeout (its fuzzer died, hung or did not start) while the other run may go on: its own
   # end, for ExperimentReport
   echo "${status}" > ./.run_ended

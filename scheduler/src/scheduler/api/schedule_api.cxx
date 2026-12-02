@@ -11,12 +11,13 @@ uint64_t ns_API::ScheduleAPI::AddTask(std::string const& name,
     std::vector<uint8_t> const& functions, 
     std::unordered_map<std::string, std::vector<uint8_t>>& files, 
     std::unordered_map<std::string, std::string>& args, 
+    std::string const& replaceInJSONTaskRoot, 
     std::unordered_map<std::string, std::string>& runtimeConfig, 
     std::string const& user, std::string const& jobType) {
   std::string flowStr(flow.begin(), flow.end());
   std::string functionstr(functions.begin(), functions.end());
-  return schedule_.AddTask(name, flowStr, functionstr, files, args, runtimeConfig, 
-      user, jobType);
+  return schedule_.AddTask(name, flowStr, functionstr, files, args, replaceInJSONTaskRoot, 
+      runtimeConfig, user, jobType);
 }
 
 bool ns_API::ScheduleAPI::ProbeLock(uint32_t timeoutMs, uint64_t& waitedMs) {

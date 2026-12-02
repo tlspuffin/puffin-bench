@@ -180,6 +180,11 @@ void ns_Server::RequestHandlerTaskNew::handleRequest(Poco::Net::HTTPServerReques
       }
     }
 
+    if (std::count_if(form.begin(), form.end(), [](auto const& f) { return f.first == "update_task"; }) > 1) {
+      throw std::runtime_error("update_task given twice");
+    }
+    std::string const replaceInJSONTaskRoot = form.get("update_task", "{}");
+
     std::unordered_map<std::string, std::string> runtimeConfig;
     for (auto& [fullkey, value] : form) {
       if ((fullkey.find("runtime[") != 0) || (fullkey.rfind("]") != (fullkey.size()-1))) {
@@ -198,7 +203,8 @@ void ns_Server::RequestHandlerTaskNew::handleRequest(Poco::Net::HTTPServerReques
     }
 
     uint64_t taskID = apis_->scheduleAPI_.AddTask(name, flow->second.content, 
-        functions->second.content, files, args, runtimeConfig, user, jobType);
+        functions->second.content, files, args, replaceInJSONTaskRoot, 
+        runtimeConfig, user, jobType);
 
     out << R"({"success": true, "task_id": ")" << taskID << R"("})";
   } catch (const std::exception& e) {

@@ -145,7 +145,7 @@ verbatim in `Task::flag_`, later serialised into the task JSON and exposed via t
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `cores` | — | Explicit whitelist of usable core indices (mutually exclusive with `nbCores`/`excludeCores`) |
-| `nbCores` / `excludeCores` | all cores except core 0 | Number of cores usable, and cores never assigned (keep OS responsive) |
+| `nbCores` / `excludeCores` | one physical core at a time (2 CPUs with SMT); every CPU but the physical core of CPU 0 | Number of cores usable at once, and cores never assigned (keep OS responsive); the defaults apply without `cores` and `excludeCores` (see [configuration.md](configuration.md)) |
 | `scriptPath` | `scripts` | Directory containing `executor.sh` / `functions.sh`; `LocalConfig::Validate()` writes them there (embedded in the binary, see below) if missing or `forceInstall` is set |
 | `logsSize` | 16 MiB | Capacity of the in-memory output ring buffer per step, per stream |
 | `cgroupPath` | `/sys/fs/cgroup/scheduler.service` | cgroup v2 root the scheduler tries to use (symbolic, `${euid}`/`${uid}` resolved) |
@@ -169,13 +169,17 @@ scheduling round).
 **Physical cores.** At start the executor reads the layout of the CPUs (`ns_System::CpuTopology`, sysfs: the
 threads of each physical core, `topology/thread_siblings_list`, and the NUMA node of each CPU). With hardware threads
 (SMT) a fuzzer client runs slower when the other thread of its physical core is busy (measured on cassis: ~22 %
-fewer execs/s for wolfSSL), so the mode of a step (`StepSmtMode()`: the argument `SMT_MODE` of the step, from its
-configuration args in the job's flow, for a job whose runs need a mode; else the task argument `SMT_MODE`; else the
-configuration's `smt`) decides how its CPUs are chosen:
+fewer execs/s for wolfSSL), so the mode of a step decides how its CPUs are chosen. It is resolved once, when the task is created
+(`Step::request_smt_mode_`): the `smt_mode` of the step's configuration in the job's flow, for a job whose runs need a
+mode; else the task's `smt_mode` (its flow JSON, or the `update_task` field of the submission); else the configuration's
+`smt`. `CanRun()` then sets it to `any` when the pool can never give the step whole physical cores (below). The modes
+(`whole` is another name of `pairs`):
 - `pairs` (default): whole physical cores, all their threads to the step, until it has its CPUs; the thread left by an
   odd number of CPUs is reserved and idle. A 3-CPU step consumes 4 CPUs.
 - `one`: one thread of each of N physical cores, the other threads reserved and idle. A 3-CPU step consumes 6 CPUs.
 - `any`: logical CPUs, as before.
+The threads of each physical core are taken in order (`one` gives the lowest, an odd `pairs` leaves the highest
+idle); built with `SCHEDULER_SORT_CORES_FROM_LOAD`, by load instead (the least loaded given).
 
 `ns_System::AllocatePhysicalCores()` takes the free physical cores (all their threads free), on one NUMA node when one
 has enough (the node with the fewest free cores that is enough, keeping the larger ones for larger steps), else on as
@@ -192,7 +196,7 @@ accepts is one `AssignCores()` can place.
    ratios cached by `CoresMonitor`).
 3. The CPUs given and the idle ones are marked used; `LocalData` keeps both (`cores_`, `idle_cores_`) and the mode
    (`smt_mode_`), saved with the step and given to it as `THEJOB_CORES`, `THEJOB_CORES_IDLE`, `THEJOB_SMT_MODE`.
-4. `UpdateSlicesCpuset()` — `sudo -n systemctl set-property <slice> AllowedCPUs=<the CPUs no step holds>` for
+4. `UpdateSlicesCpuset()` — `sudo -n systemctl set-property --runtime <slice> AllowedCPUs=<the CPUs no step holds>` for
    `user.slice`, `system.slice` and `machine.slice` (when it exists): users, services and their containers (Docker),
    virtual machines stay off the CPUs of the steps, idle ones included. A slice whose update is refused at start (no
    sudo rule for it) or that contains the scheduler's cgroup is left alone; the log says which slices are restricted,
@@ -317,6 +321,12 @@ resolves the entry point to `<function>__Shutdown` (falling back to a clean exit
 does not exist) — this lets step scripts define a cleanup hook that only runs when a step is being
 torn down early.
 
+It is forked and set up like the run (`ForkStepProcess()` / `SyncForkedStepProcess()`, see `Execute()`): the step's
+cgroup is created again (it was removed with the killed session) with the step's `memory.max` and `cpuset.cpus`, and
+the process is pinned to the step's CPUs (`cores_`). The cleanup pass thus stays within the limits of the step (before
+2026-12: a cgroup without limits and the scheduler's CPUs). A failure before its `fork()` throws; after it, the
+`fe-` file is written and the cleanup pass does not run (its process never gets the go).
+
 ### Completion Detection (`CheckFinishedSteps`)
 
 ```
@@ -386,6 +396,12 @@ in-process. The whole step subtree is killed atomically via `cgroup.kill`. `Loca
 only enforces the CPU-load config threshold when the `cpuset` capability is **not** available —
 if cgroup CPU pinning is active, the scheduler trusts it to keep load bounded per job and skips the
 global CPU check.
+
+At stop, `~Local` removes `<cgroupPath_>/scheduler-<pid>/` and every cgroup below it
+(`ns_System::RemoveCgroupTree()`, `system/cpuset.cxx`): `1` to its `cgroup.kill` (whatever is left in the cgroups of
+the steps), then `rmdir` of each cgroup after its children (a cgroup with child cgroups or processes cannot be
+removed: `EBUSY`, retried for 2 s). Before 2026-12 only the root was removed, which failed when a task was still
+running (its cgroup left behind). Under systemd the service's cgroup is removed at stop anyway.
 
 Without cgroup access, termination falls back to `kill(-sid, SIGTERM)` then `kill(-sid, SIGKILL)`
 against the whole process group/session, and there is no hard memory cap — only the

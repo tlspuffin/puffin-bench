@@ -6,6 +6,7 @@
 #include <sys/eventfd.h>
 #include <filesystem>
 #include <fstream>
+#include <tuple>
 
 std::mutex ns_Executor::FDCaptureThread::threadsLock__;
 std::list<std::shared_ptr<ns_Executor::FDCaptureThread::FDCaptureThreadImpl>> 
@@ -378,7 +379,7 @@ ns_Executor__FDCaptureThreadImpl__FDCaptureThreadImpl__Error:
 ns_Executor::FDCaptureThread::FDCaptureThreadImpl::~FDCaptureThreadImpl() {
   if (runThread_.joinable()) {
     uint64_t one = 1;
-    write(stopFD_, &one, sizeof(one));
+    std::ignore = write(stopFD_, &one, sizeof(one));
     runThread_.join();
   }
   close(stopFD_);
@@ -479,7 +480,7 @@ void ns_Executor::FDCaptureThread::FDCaptureThreadImpl::threadMain() {
       int fd = events[i].data.fd;
       if (fd == stopFD_) {
         uint64_t value;
-        read(stopFD_, &value, sizeof(value));
+        std::ignore = read(stopFD_, &value, sizeof(value));
         return;
       }
 

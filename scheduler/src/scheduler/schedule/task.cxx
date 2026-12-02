@@ -44,8 +44,7 @@ ns_Schedule::Task::Task(uint64_t id, std::string const& name,
     env_path_(run_root_path_ / ".taskenv"), 
     outputs_path_(run_root_path_ / "output"), 
     artefacts_path_(run_root_path_ / "artefacts"), 
-    monitors_path_(monitorsRootPath), 
-    args_(args), configurations_(), executor_data_(nullptr), 
+    monitors_path_(monitorsRootPath), args_(args), executor_data_(nullptr), 
     root_steps_(), steps_file_(), user_(user), job_type_(jobType), 
     request_cancel_(false), cancel_source_(), publish_(), 
     md5_(std::move(md5)), state_(Task::State::Pending), publish_link_(), 
@@ -83,24 +82,12 @@ ns_Schedule::Task::Task(uint64_t id, std::string const& name,
     throw std::runtime_error("Task error, unable to find executor " + executor_name_);
   }
 
-  rapidjson::Value const* publisherConfiguration = nullptr;
-  if (configJSON.HasMember("publish")) {
-    if (!configJSON["publish"].IsObject()) {
+  auto const publishField = configJSON.FindMember("publish");
+  if (publishField != configJSON.MemberEnd()) {
+    if (!(publishField->value.IsObject())) {
       throw std::runtime_error("Invalid 'publish' in JSON");
     }
-    publisherConfiguration = &configJSON["publish"];
-  }
-  rapidjson::Value const* configurations = nullptr;
-  if (configJSON.HasMember("configurations") && 
-      (configJSON["configurations"].IsObject())) {
-    configurations = &configJSON["configurations"];
-  }
-
-  if (publisherConfiguration != nullptr) {
-    publish_.ReadJSON(publishersConfig, *publisherConfiguration, true);
-  }
-  if (configurations != nullptr) {
-    configurations_.ReadFromTaskJSON(*configurations);
+    publish_.ReadJSON(publishersConfig, publishField->value, true);
   }
 
   priority_ = GetOrDefault<int64_t>(configJSON, "priority", priority_);
@@ -117,6 +104,14 @@ ns_Schedule::Task::Task(uint64_t id, std::string const& name,
       }
     } else {
       duration_context_ = MD5(ResolveVariables(Args2String(args_), alteredVariables));
+    }
+  }
+
+  default_smt_mode_ = ns_Schedule::SMT::Mode::UnSet;
+  std::string default_smt_mode = GetOrDefault<std::string>(configJSON, "smt_mode", "");
+  if (!default_smt_mode.empty()) {
+    if (!ns_Schedule::SMT::Parse(default_smt_mode, default_smt_mode_)) {
+      throw std::runtime_error("Task error, invalid smt mode " + default_smt_mode);
     }
   }
 
@@ -175,6 +170,8 @@ ns_Schedule::Task::Task(rapidjson::Value const& config,
         }
       }
     }
+
+    ns_Schedule::SMT::Parse(GetOrDefault<std::string>(config, "smt_mode", ""), default_smt_mode_);
 
     std::list<ns_Schedule::Step*> loadedSteps;
     std::unordered_map<uint64_t, ns_Schedule::Step*> loadedStepsIndex;
@@ -541,6 +538,8 @@ void ns_Schedule::Task::ToJSON(rapidjson::Value& out,
   out.AddMember("estimated_end_time", estimatedEndTime_, alloc);
 
   out.AddMember("launcher", StringToJSON(alloc, launcher_), alloc);
+
+  out.AddMember("smt_mode", rapidjson::Value(ns_Schedule::SMT::Label(default_smt_mode_).c_str(), alloc), alloc);
 }
 
 bool ns_Schedule::Task::CreateRunFolders() {
@@ -647,20 +646,27 @@ void ns_Schedule::Task::CreateStepsFromJson(
   std::list<ns_Schedule::Step*> current_stack;
   bool is_root_steps = true;
 
-  if (!configJSON.HasMember("flow") || !configJSON["flow"].IsArray()) {
-    throw std::runtime_error("Invalid or missing 'flow' in JSON");
-  }
-
   std::vector<rapidjson::Value const*> configurationsList;
-  if (configJSON.HasMember("configurations") && 
-      (configJSON["configurations"].IsObject())) {
-    rapidjson::Value const* configurations = &configJSON["configurations"];
-    for(auto member = configurations->MemberBegin(); member != configurations->MemberEnd(); ++member) {
-      configurationsList.push_back(&(member->name));
+  std::unordered_map<std::string, rapidjson::Value const*> configurationsMap;
+  auto const configurationsField = configJSON.FindMember("configurations");
+  if (configurationsField != configJSON.MemberEnd()) {
+    if (!(configurationsField->value.IsObject())) {
+      throw std::runtime_error("Invalid 'configurations' in JSON");
+    }
+    for(auto entry = configurationsField->value.MemberBegin(); 
+        entry != configurationsField->value.MemberEnd(); ++entry) {
+      if (!(entry->value.IsObject())) {
+        throw std::runtime_error(std::string("Invalid configuration '") + 
+            entry->name.GetString() + "', should be an object");
+      }
+      configurationsMap.emplace(entry->name.GetString(), &entry->value);
+      configurationsList.emplace_back(&entry->name);
     }
   }
 
-  rapidjson::Value runEmptyConfiguration(rapidjson::kObjectType);
+  if (!configJSON.HasMember("flow") || !configJSON["flow"].IsArray()) {
+    throw std::runtime_error("Invalid or missing 'flow' in JSON");
+  }
 
   uint64_t step_id = 0;
 
@@ -674,8 +680,8 @@ void ns_Schedule::Task::CreateStepsFromJson(
 
     rapidjson::Value const* streamsConfigJSON[2] = {nullptr, nullptr};
 
-    GroupStepConfigurations groupConfigurations;
-    rapidjson::Value const* groupConfigurationJSON = nullptr;
+    std::vector<rapidjson::Value const*> configurationsJSON {nullptr, nullptr};
+
     std::queue<rapidjson::Value const*> flowElements;
     ns_Schedule::Step* step = nullptr;
     try {
@@ -687,9 +693,12 @@ void ns_Schedule::Task::CreateStepsFromJson(
             continue;
           }
           if (!element.HasMember("step")) {
-            if (element.HasMember("configuration") && element["configuration"].IsObject()) {
-              groupConfigurations.ReadFromTaskJSON(element["configuration"]);
-              groupConfigurationJSON = &element["configuration"];
+            auto groupConfigurationField = element.FindMember("configuration");
+            if (groupConfigurationField != element.MemberEnd()) {
+              if (!(groupConfigurationField->value.IsObject())) {
+                throw std::runtime_error("invalid group configuration type, should be an object");
+              }
+              configurationsJSON[0] = &groupConfigurationField->value;
             }
             if (element.HasMember("streams") && element["streams"].IsArray()) {
               streamsConfigJSON[0] = &element["streams"];
@@ -755,20 +764,18 @@ void ns_Schedule::Task::CreateStepsFromJson(
           streamsConfigJSON[1] = &stepJSON["streams"];
         }
 
-        std::vector<rapidjson::Value const*> configurationsStack;
-        if (groupConfigurationJSON != nullptr) {
-          configurationsStack.push_back(groupConfigurationJSON);
-        }
-        if (stepJSON.HasMember("configuration")) {
-          configurationsStack.push_back(&stepJSON["configuration"]);
+        configurationsJSON[1] = nullptr;
+        auto stepConfigurationField = stepJSON.FindMember("configuration");
+        if (stepConfigurationField != stepJSON.MemberEnd()) {
+          if (!(stepConfigurationField->value.IsObject())) {
+            throw std::runtime_error("invalid step configuration type, should be an object");
+          }
+          configurationsJSON[1] = &stepConfigurationField->value;
         }
 
-        rapidjson::Value const* runConfiguration = &runEmptyConfiguration;
         step = new ns_Schedule::Step(this, step_name, 
             run_id++, step_id, group_id, stepsGroupStatus, parent_stack, 
-            groupConfigurations, configurationsStack, runConfiguration, 
-            monitorJSON, streamsConfigJSON);
-        configurationsStack.push_back(runConfiguration);
+            configurationsJSON, monitorJSON, streamsConfigJSON);
 
         ns_Schedule::Step* first_step = step;
         if (stepJSON.HasMember("run") && stepJSON["run"].IsArray()) {
@@ -792,14 +799,18 @@ void ns_Schedule::Task::CreateStepsFromJson(
             rapidjson::Value const& run = *(runList[j]);
             if (j != 0) {
               step->next_ = new ns_Schedule::Step(*step, run_id++, j, 0, group_id, 
-                  parent_stack, configurationsStack, groupConfigurations, &run);
+                  parent_stack, configurationsMap, configurationsJSON, &run);
               step = step->next_;
             } else {
-              step->ReadFromTaskJSON(configurationsStack, groupConfigurations, &run);
+              step->ResetConfig(configurationsMap, configurationsJSON, &run);
             }
-            if (!executor_->CanRun(step)) {
-              throw std::runtime_error("Step " + step->ID() + " require too much ressources");
+            ns_Schedule::SMT::Mode supportedSMTMode = ns_Schedule::SMT::Mode::UnSet;
+            uint64_t nbCores = executor_->CanRun(step, supportedSMTMode);
+            if (nbCores == 0) {
+              throw std::runtime_error("Step " + step->ID() + " requires too many resources");
             }
+            step->request_smt_mode_ = supportedSMTMode;
+            step->nb_cores_reserved_ = nbCores;
 
             current_stack.push_back(step);
             steps_.push_front(step);
@@ -813,9 +824,13 @@ void ns_Schedule::Task::CreateStepsFromJson(
             step = attemptStep;
           }
         } else {
-          if (!executor_->CanRun(step)) {
-            throw std::runtime_error("Step "+ step->ID() +" require too much ressources");
+          ns_Schedule::SMT::Mode supportedSMTMode = ns_Schedule::SMT::Mode::UnSet;
+          uint64_t nbCores = executor_->CanRun(step, supportedSMTMode);
+          if (nbCores == 0) {
+            throw std::runtime_error("Step "+ step->ID() +" requires too many resources");
           }
+          step->request_smt_mode_ = supportedSMTMode;
+          step->nb_cores_reserved_ = nbCores;
           current_stack.push_back(step);
           steps_.push_front(step);
           ns_Schedule::Step* attemptStep = step;

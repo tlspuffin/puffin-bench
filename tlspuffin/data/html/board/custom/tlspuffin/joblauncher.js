@@ -707,7 +707,7 @@ export class JobLauncher {
     this.#timeoutSection.append(timeoutLabel, this.#buildTimeout());
     body.appendChild(this.#timeoutSection);
 
-    // ── CPU sharing (every job type): how the scheduler chooses the CPUs of each run (task argument SMT_MODE) ──
+    // ── CPU sharing (every job type): how the scheduler chooses the CPUs of each run (the task's smt_mode, sent as update_task) ──
     const smtRow = this.#smtRow = this.#el('div', 'jl-field-row');
     const smtLabel = this.#el('span', 'jl-label');
     smtLabel.textContent = 'CPU sharing';
@@ -2083,7 +2083,7 @@ export class JobLauncher {
       fd.append('args[COMMIT_ID]', commit);
       fd.append('args[PACKAGE]', this.#packageListInput.value.trim() || 'tlspuffin');
       // CPU sharing: the machine's default unless asked; not for a job that fixes its own (jobsconfig.json cpu_sharing)
-      if (custom.smt && !jobDef.cpu_sharing) fd.append('args[SMT_MODE]', custom.smt);
+      if (custom.smt && !jobDef.cpu_sharing) fd.append('update_task', JSON.stringify({ smt_mode: custom.smt }));
       if (isCampaign) {
         fd.append('args[CAMPAIGN_ID]', this.#campaignId());
         fd.append('args[SAVE_CORPUS]', 1);
@@ -2193,6 +2193,7 @@ export class JobLauncher {
     this.#modal.classList.remove('jl-wide');
     this.#timeoutSection.classList.remove('visible');
     this.#updateSmtNote(null);
+    this.#smtSelect.value = '';
     this.#timeoutDayInput.value  = '0';
     this.#timeoutInput.value     = '3';
     this.#timeoutMinInput.value  = '0';

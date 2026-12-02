@@ -43,10 +43,19 @@ Content-Type: multipart/form-data
 | `files[]` | file part(s) | no | Additional input files; repeatable, uploaded and made available to steps |
 | `args[KEY]` | form field | no | One entry per key; becomes a task-level argument available to all steps |
 | `runtime[RUNTIME_KEY]` | form field | no | One entry per key (field name must include the `RUNTIME_` prefix inside the brackets); used to resolve `${RUNTIME_KEY}`-style placeholders embedded in the flow JSON (e.g. `-F "runtime[RUNTIME_PRIORITY]=10"` resolves `"priority": ${RUNTIME_PRIORITY}`). One key is not a placeholder: `runtime[RUNTIME_LAUNCHER]`, the record of the launcher that submits the task (below) |
+| `update_task` | form field | no | A JSON object whose fields replace (or add) the top-level fields of the flow JSON (below) |
 | `user` | form field | no (defaults to `"anonymous"`) | Username for task tracking |
 | `job_type` | form field | no (defaults to `"unknown"`) | Job category for the user/job-type index |
 
-Duplicate keys inside `args[...]` or `runtime[...]` (i.e. the same key appearing twice) make the request fail with a `500` and an error body.
+Duplicate keys inside `args[...]` or `runtime[...]` (i.e. the same key appearing twice), and `update_task` given twice, make the request fail with a `500` and an error body.
+
+**`update_task`** — a JSON object applied to the flow JSON after the `${RUNTIME_*}` substitution and before the task
+is created: each of its fields replaces the whole top-level field of that name, or adds it. It does not reach inside a
+field (a step's `configuration`, one of the `configurations`): only the root of the task. The board's launcher uses it
+for the CPU sharing chosen at launch, `-F 'update_task={"smt_mode":"one"}'` (the task's `smt_mode`, see
+[step-script-reference.md](step-script-reference.md)). It cannot set `launcher` (the task is refused, as for a flow JSON
+with that key). The flow JSON saved with the task (`<schedule.userPath>/<task id>/<task id>.json`) is the one with these
+fields replaced, without `launcher`.
 
 **`runtime[RUNTIME_LAUNCHER]`** — the record of the launcher that submits the task, a JSON object
 `{ "project": "<name>", "custom": { … } }` (`project`: a non-empty string; `custom`: whatever that launcher needs to
@@ -68,7 +77,7 @@ Note `task_id` is emitted as a JSON **string**, not a number.
 { "success": false, "error": "Missing config or script file." }
 ```
 
-**Response `500 Internal Server Error`** — any other failure (invalid flow JSON, a flow JSON that is not an object or has a `launcher` key, an invalid `runtime[RUNTIME_LAUNCHER]`, duplicate `args[]`/`runtime[]` key, empty key, `ScheduleAPI::AddTask` throwing):
+**Response `500 Internal Server Error`** — any other failure (invalid flow JSON, a flow JSON that is not an object or has a `launcher` key, an invalid `runtime[RUNTIME_LAUNCHER]`, an `update_task` that is not a JSON object or is given twice, duplicate `args[]`/`runtime[]` key, empty key, an invalid configuration or `smt_mode`, `ScheduleAPI::AddTask` throwing):
 ```json
 { "success": false, "error": "<exception message>" }
 ```
@@ -173,6 +182,7 @@ See `docs/monitoring-output-cache.md` and the field table below for the complete
 | `flag` | object | Parsed content of `THEJOB_FLAG_FILE` (see `Flag()`), `{}` if never written |
 | `api_url` | string | Base API URL configured on the server |
 | `priority` | int64 | Scheduling priority (higher runs sooner) |
+| `smt_mode` | string | The task's `smt_mode` (from its flow JSON or `update_task`), `""` when it has none (the executor's `smt` applies) |
 
 #### Complete `Step::ToJSON()` field list
 
@@ -180,7 +190,7 @@ See `docs/monitoring-output-cache.md` and the field table below for the complete
 |-------|------|---------|
 | `task` / `task_id` | object / uint64 | Full nested task when exporting, or just the task ID when embedded in `tasksmanager.json` |
 | `name` | string | Step function name |
-| `id` | string | `"<step_id>-<rank_id>-<attempt_id>"` |
+| `id` | string | The name of the step's configuration (`THEJOB_STEP_ID`, `"."` when it has none); not unique. The `"<step_id>-<rank_id>-<attempt_id>"` identifier is built from `step_id`, `rank_id` and `attempt_id` |
 | `uuid` | uint64 | Unique step identifier |
 | `group_id` | uint64 | Group ID (0 if not in a group) |
 | `step_id` | uint64 | Numeric step index in the flow |
@@ -190,7 +200,9 @@ See `docs/monitoring-output-cache.md` and the field table below for the complete
 | `executor_data` | object (optional) | Executor-specific state |
 | `function` | string | Step function/entry point name |
 | `args` | object | Step arguments |
-| `nb_cores` | uint32 | Assigned CPU cores |
+| `nb_cores` | uint32 | CPUs requested by the step's configuration |
+| `nb_cores_reserved` | uint32 | CPUs the step holds, the idle threads of its physical cores included (planned when the task is created, the real count once it runs) |
+| `smt_mode` | string | The mode the step asks for: its configuration's `smt_mode`, else the task's, else the executor's `smt`; `any` when the executor can never give it whole physical cores. The mode it got is `executor_data.smt_mode` |
 | `nb_retry` | uint32 | Configured retry count |
 | `memory_max` | uint64 | Memory limit |
 | `timeout` | uint64 | Timeout in seconds |

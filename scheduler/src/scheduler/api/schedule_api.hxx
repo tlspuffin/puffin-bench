@@ -23,6 +23,7 @@ public:
       std::vector<uint8_t> const & functions, 
       std::unordered_map<std::string, std::vector<uint8_t>>& files,
       std::unordered_map<std::string, std::string>& args, 
+      std::string const& replaceInJSONTaskRoot, 
       std::unordered_map<std::string, std::string>& runtimeConfig, 
       std::string const& user, std::string const& jobType);
   void GetRunningTaskSummary();

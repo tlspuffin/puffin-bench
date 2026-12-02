@@ -168,6 +168,7 @@ CancelTask() {
 
 EndDirectChild() {
   local pid=$1;
+  local parent=${2:-$$};
   if [ -z "${pid}" ]; then
     echo "EndDirectChild require a pid as parameter"
     echo "EndDirectChild require a pid as parameter" >&2
@@ -179,9 +180,9 @@ EndDirectChild() {
     return 1;
   fi
   local ppid=$( ps -o ppid= -p ${pid} 2>/dev/null | tr -d ' ' )
-  if [ "${ppid}" != "$$" ]; then
-    echo "EndDirectChild: running ${pid} is not a direct child of $$"
-    echo "EndDirectChild: running ${pid} is not a direct child of $$" >&2
+  if [ "${ppid}" != "${parent}" ]; then
+    echo "EndDirectChild: running ${pid} is not a direct child of ${parent}"
+    echo "EndDirectChild: running ${pid} is not a direct child of ${parent}" >&2
     return 1;
   fi
   local sleepTime=0.5

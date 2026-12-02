@@ -55,6 +55,7 @@ function(EmbedTextFile INPUT_TXT OUTPUT_HEADER VARPREFIX)
   file(READ "${INPUT_TXT}" _raw_content)
 
   string(REPLACE "\\" "\\\\" _escaped_content "${_raw_content}")
+  string(REPLACE "?" "\\?" _escaped_content "${_escaped_content}")
   string(REPLACE "\"" "\\\"" _escaped_content "${_escaped_content}")
   string(REPLACE "\n" "\\n\"\n\"" _escaped_content "${_escaped_content}")
 
