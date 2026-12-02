@@ -145,7 +145,7 @@ verbatim in `Task::flag_`, later serialised into the task JSON and exposed via t
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `cores` | — | Explicit whitelist of usable core indices (mutually exclusive with `nbCores`/`excludeCores`) |
-| `nbCores` / `excludeCores` | all cores except core 0 | Number of cores usable, and cores never assigned (keep OS responsive) |
+| `nbCores` / `excludeCores` | one physical core at a time (2 CPUs with SMT); every CPU but the physical core of CPU 0 | Number of cores usable at once, and cores never assigned (keep OS responsive); the defaults apply without `cores` and `excludeCores` (see [configuration.md](configuration.md)) |
 | `scriptPath` | `scripts` | Directory containing `executor.sh` / `functions.sh`; `LocalConfig::Validate()` writes them there (embedded in the binary, see below) if missing or `forceInstall` is set |
 | `logsSize` | 16 MiB | Capacity of the in-memory output ring buffer per step, per stream |
 | `cgroupPath` | `/sys/fs/cgroup/scheduler.service` | cgroup v2 root the scheduler tries to use (symbolic, `${euid}`/`${uid}` resolved) |

@@ -147,3 +147,21 @@ before that process ends.
 - Remove `monitor_count_`, its JSON field and the delayed cleanup, to reduce code surface.
 - Or wire it in, if a monitor ever runs outside the step's process (count the calls in flight, and delay the end of the
   step until they finish).
+
+---
+
+## Command traces — the values of secrets are not hidden
+
+**Current:** `StartCommandsTrace` (`functions.sh`) writes every command of a step to `logs/commands.<step>.txt`
+(bash xtrace, also for its monitor). The snapshot of the variables at its start hides the values of the variables named
+like a secret (`TOKEN`, `SECRET`, `PASSW`, `CREDENTIAL`, `PRIVATE`, `API_KEY`), but xtrace then writes each command with
+its arguments expanded: a `curl -H "Authorization: Bearer ${GH_TOKEN}"` would be traced in clear. These traces, like
+stdout and stderr, go into the task's export, which is archived and published, and the board shows them without
+authentication. No job uses a secret today, and `executor.sh` already prints the task's environment and arguments to
+stdout (`task env`, `In:`, `Params:`): the rule is that a task takes no secret in its arguments or environment.
+
+**Improvement:** If a job ever needs a secret:
+- a helper that stops the trace around the sensitive commands (`{ set +x; } 2> /dev/null` … `set -x`);
+- the secret given by a file the command reads, not by a variable expanded on the command line;
+- or the trace filtered before it is written (`BASH_XTRACEFD` to a `sed` that replaces the values of the variables named
+  like a secret).

@@ -384,7 +384,8 @@ function(CreateExternalLib libname libs)
     endif()
     add_library(${libname} INTERFACE)
     set_target_properties(${libname} PROPERTIES
-      INTERFACE_INCLUDE_DIRECTORIES "${MYLIBSEARCH_${libname}_HEADERS}")
+      INTERFACE_INCLUDE_DIRECTORIES "${MYLIBSEARCH_${libname}_HEADERS}"
+      INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${MYLIBSEARCH_${libname}_HEADERS}")
     if(compileDefs)
       target_compile_definitions(${libname} INTERFACE ${compileDefs})
     endif()

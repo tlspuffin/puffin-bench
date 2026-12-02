@@ -2193,6 +2193,7 @@ export class JobLauncher {
     this.#modal.classList.remove('jl-wide');
     this.#timeoutSection.classList.remove('visible');
     this.#updateSmtNote(null);
+    this.#smtSelect.value = '';
     this.#timeoutDayInput.value  = '0';
     this.#timeoutInput.value     = '3';
     this.#timeoutMinInput.value  = '0';

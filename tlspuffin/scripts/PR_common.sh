@@ -92,6 +92,7 @@ function ExperimentCheckRun() {
 
   local tlspuffin_pid="$1"; shift;
   local stats="$1"; shift;
+  local parent=${1:-$$}
 
   local statssize=0;
   local lastcheck=0;
@@ -137,7 +138,7 @@ function ExperimentCheckRun() {
   done
   echo "Issues detected, killing process ${tlspuffin_pid} ..." >&2
   local status;
-  status=$( EndDirectChild "${tlspuffin_pid}" );
+  status=$( EndDirectChild "${tlspuffin_pid}" "${parent}" );
   local code=$?
   (( code == 0 )) && code=$status
   echo "Issues detected, killed process" >&2
