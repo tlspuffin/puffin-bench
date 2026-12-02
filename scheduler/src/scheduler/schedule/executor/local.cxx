@@ -230,7 +230,7 @@ ns_Executor::Local::Local(std::string const& name, ns_Executor::LocalConfig cons
   // the layout of the CPUs, for the choice of whole physical cores (smt)
   LOGI << "CPUs: " << os_.Cores().NbCPU() << " physical cores of up to " <<
       os_.Cores().NbThreadPerCore() << " threads; steps get " << ns_Schedule::SMT::Label(defaultSMTMode_) <<
-      " (smt) unless their task asks otherwise (SMT_MODE)" << Log::Flags::End;
+      " (smt) unless their task asks otherwise (smt_mode)" << Log::Flags::End;
 
   // The CPUs of the steps are kept from the other processes of the machine: users (user.slice), services and their
   // containers (system.slice: e.g. Docker's), virtual machines and containers of systemd-machined (machine.slice), by
