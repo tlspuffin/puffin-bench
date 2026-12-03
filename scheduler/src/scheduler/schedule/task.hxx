@@ -88,6 +88,7 @@ public:
       rapidjson::Value const& configJSON, 
       std::filesystem::path const& inDataPath, 
       std::filesystem::path const& functionsFile, 
+      std::unordered_map<std::string, std::vector<uint8_t>> const& files, 
       std::filesystem::path const& toolsFolders, 
       std::filesystem::path const& runRootPath, 
       std::filesystem::path const& monitorsRootPath, 
@@ -142,6 +143,8 @@ private:
 
   std::mutex argsMutex_;
   std::unordered_map<std::string, std::string> argsToUpdate_;
+
+  std::vector<std::string> inputsFiles_;
 
   static std::unordered_map<std::string, std::string> 
   LoadGlobalParameters(std::filesystem::path const& file);

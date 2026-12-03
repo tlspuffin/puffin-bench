@@ -28,7 +28,7 @@
 #     either (a task with them alone: its ⏱).
 set -euo pipefail
 here=$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )
-qjs="${1:-/srv/puffin-bench/data/tools/qjs}"
+qjs="${1:-${PB_DATA:-/srv/puffin-bench/data}/tools/qjs}"
 [ -x "${qjs}" ] || { echo "SKIP: no qjs at ${qjs}"; exit 0; }
 work=$( mktemp -d ); trap 'rm -rf "${work}"' EXIT
 fail=0
@@ -421,7 +421,7 @@ command cp -f "${work}/underload.json" "${work}/out/106.json"; command cp -f "${
 for id in 101 102 103 104 105 106 107; do touch "${work}/out/${id}.html"; done
 (
   source <( sed -n '/^TaskLinks()/,/^}/p' "${here}/../tools/objectives_report.sh" )
-  PB_ROOT="${work}/root" OUT="${work}/out"; TaskFile() { echo x; }
+  PB_DATA="${work}/root/data" OUT="${work}/out"; TaskFile() { echo x; }
   TaskLinks
 )
 links="${work}/root/data/html/board/custom/tlspuffin/task_links.json"

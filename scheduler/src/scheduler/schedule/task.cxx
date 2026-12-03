@@ -28,6 +28,7 @@ ns_Schedule::Task::Task(uint64_t id, std::string const& name,
     rapidjson::Value const& configJSON, 
     std::filesystem::path const& inDataPath, 
     std::filesystem::path const& functionsFile, 
+    std::unordered_map<std::string, std::vector<uint8_t>> const& files,
     std::filesystem::path const& toolsFolders, 
     std::filesystem::path const& runRootPath, 
     std::filesystem::path const& monitorsRootPath, 
@@ -115,6 +116,10 @@ ns_Schedule::Task::Task(uint64_t id, std::string const& name,
     }
   }
 
+  for(auto const& [name, _]: files) {
+    inputsFiles_.emplace_back(name);
+  }
+
   CreateStepsFromJson(configJSON);
 }
 
@@ -155,7 +160,7 @@ ns_Schedule::Task::Task(rapidjson::Value const& config,
       for (rapidjson::SizeType i = 0; i < argsArray.Size(); i++) {
         rapidjson::Value const& argObject = argsArray[i];
         if (!argObject.IsObject()) {
-          LOGE << "Warning: Invalid arg object at index " << i << Log::Flags::End;
+          LOGE << "Invalid arg object at index " << i << Log::Flags::End;
           continue;
         }
         try {
@@ -165,7 +170,7 @@ ns_Schedule::Task::Task(rapidjson::Value const& config,
             args_[key] = value;
           }
         } catch (const std::exception& e) {
-          LOGE << "Warning: Failed to parse arg at index " << i << 
+          LOGE << "Failed to parse arg at index " << i << 
                ": " << e.what() << Log::Flags::End;
         }
       }
@@ -218,7 +223,7 @@ ns_Schedule::Task::Task(rapidjson::Value const& config,
       const rapidjson::Value& rootStepsArray = config["root_steps"];
       for (rapidjson::SizeType i = 0; i < rootStepsArray.Size(); i++) {
         if (!rootStepsArray[i].IsUint64()) {
-          LOGW << "Warning: Invalid root_step UUID at index " << i << Log::Flags::End;
+          LOGW << "Invalid root_step UUID at index " << i << Log::Flags::End;
           continue;
         }
         uint64_t stepUUID = rootStepsArray[i].GetUint64();
@@ -281,7 +286,7 @@ ns_Schedule::Task::Task(rapidjson::Value const& config,
       for (rapidjson::SizeType i = 0; i < argsArray.Size(); i++) {
         rapidjson::Value const& argObject = argsArray[i];
         if (!argObject.IsObject()) {
-          LOGE << "Warning: Invalid arg object at index " << i << Log::Flags::End;
+          LOGE << "Invalid arg object at index " << i << Log::Flags::End;
           continue;
         }
         try {
@@ -291,9 +296,22 @@ ns_Schedule::Task::Task(rapidjson::Value const& config,
             argsToUpdate_[key] = value;
           }
         } catch (const std::exception& e) {
-          LOGE << "Warning: Failed to parse arg at index " << i << 
+          LOGE << "Failed to parse arg at index " << i << 
                ": " << e.what() << Log::Flags::End;
         }
+      }
+    }
+
+    auto const inputsFilesIt = config.FindMember("input_files");
+    if (inputsFilesIt != config.MemberEnd() && inputsFilesIt->value.IsArray()) {
+      rapidjson::Value const& inputFilesArray = inputsFilesIt->value;
+      for (rapidjson::SizeType i = 0; i < inputFilesArray.Size(); i++) {
+        rapidjson::Value const& inputFile = inputFilesArray[i];
+        if (!inputFile.IsString()) {
+          LOGE << "Invalid input file at index " << i << Log::Flags::End;
+          continue;
+        }
+        inputsFiles_.emplace_back(inputFile.GetString());
       }
     }
   } catch(std::exception const& e) {
@@ -540,6 +558,14 @@ void ns_Schedule::Task::ToJSON(rapidjson::Value& out,
   out.AddMember("launcher", StringToJSON(alloc, launcher_), alloc);
 
   out.AddMember("smt_mode", rapidjson::Value(ns_Schedule::SMT::Label(default_smt_mode_).c_str(), alloc), alloc);
+
+  rapidjson::Value inFiles(rapidjson::kArrayType);
+  {
+    for (std::string const& file : inputsFiles_) {
+      inFiles.PushBack(rapidjson::Value(file.c_str(), alloc), alloc);
+    }
+  }
+  out.AddMember("input_files", inFiles, alloc);
 }
 
 bool ns_Schedule::Task::CreateRunFolders() {
@@ -555,6 +581,29 @@ bool ns_Schedule::Task::CreateRunFolders() {
       );
     }
   }
+
+  std::filesystem::copy(functions_path_, logs_path_ / "script.sh", ec);
+  if (ec) {
+    throw std::runtime_error(
+        "copy script.sh failed: errno=" + std::to_string(ec.value()) + " (" + ec.message() + ")"
+    );
+  }
+  std::filesystem::create_directories(logs_path_ / "job", ec);
+  if (ec) {
+    throw std::runtime_error(
+        "create dir " + (logs_path_ / "job").string() + std::string(" failed: errno=") + 
+        std::to_string(ec.value()) + " (" + ec.message() + ")"
+    );
+  }
+  for(std::string const& file: inputsFiles_) {
+    std::filesystem::copy(files_path_ / file, logs_path_ / "job" / file, ec);
+    if (ec) {
+      throw std::runtime_error(
+          "copy " + file + " failed: errno=" + std::to_string(ec.value()) + " (" + ec.message() + ")"
+      );
+    }
+  }
+
   return true;
 }
 

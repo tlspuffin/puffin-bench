@@ -3,7 +3,7 @@
 rules applied) against B (rules disabled), pair by pair, with an exact two-sided sign test and a paired t statistic
 on the log ratios.
 
-Usage: python3 ab_report.py ~/ab-<commit>/tasks.txt [exports dir (default /srv/puffin-bench/data/exports)]
+Usage: python3 ab_report.py ~/ab-<commit>/tasks.txt [exports dir (default <PB_DATA>/exports, PB_DATA: the data directory of the installation, default /srv/puffin-bench/data)]
 """
 import json, math, os, statistics as st, subprocess, sys
 
@@ -25,7 +25,7 @@ def summary(exports, tid):
 
 def main():
     tasks = sys.argv[1]
-    exports = sys.argv[2] if len(sys.argv) > 2 else "/srv/puffin-bench/data/exports"
+    exports = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.environ.get("PB_DATA", "/srv/puffin-bench/data"), "exports")
     execs = {}  # lib -> pair -> group -> executions (the mean of the task's successful runs of the library)
     for line in open(tasks):
         if not line.strip():

@@ -9,7 +9,7 @@
 # It never calls cargo (which could rebuild the binary of a running fuzzer): it runs the binary built for the
 # experiment, in a working directory of its own, with the ASAN options of the commit (.cargo/config.toml).
 #
-#   PB_ROOT         install root (default /srv/puffin-bench)
+#   PB_DATA         data directory (default /srv/puffin-bench/data)
 #   PB_PUBLIC_URL   base URL of the publisher (default http://<host>:10083)
 #   PB_LIVE_BUDGET  seconds of replays per call (default 240)
 #   PB_LIVE_TIMEOUT timeout of a replay in seconds (default 60)
@@ -17,7 +17,7 @@
 #   PB_REPORT_EVERY seconds between two calls of objectives_report.sh --all (default 600), for the same
 
 set -u
-PB_ROOT="${PB_ROOT:-/srv/puffin-bench}"
+PB_DATA="${PB_DATA:-/srv/puffin-bench/data}"
 URL="${PB_PUBLIC_URL:-http://$( hostname -f 2> /dev/null || hostname ):10083}"
 BOARD_URL="${PB_BOARD_URL:-http://$( hostname -f 2> /dev/null || hostname ):10082}"
 BUDGET="${PB_LIVE_BUDGET:-240}"
@@ -27,9 +27,9 @@ REPLAY_TIMEOUT="${PB_LIVE_TIMEOUT:-60}"
 # a replay that ends without confirming a bug is tried again, up to this many times: a memory corruption in a library
 # built without ASAN crashes or not depending on the memory layout
 REPLAY_TRIES="${PB_LIVE_TRIES:-5}"
-OUT="${PB_ROOT}/data/html/objectives"
-STATE="${PB_ROOT}/data/objectives-live"
-RUNS="${PB_ROOT}/data/runs"
+OUT="${PB_DATA}/html/objectives"
+STATE="${PB_DATA}/objectives-live"
+RUNS="${PB_DATA}/runs"
 API="${PB_SCHEDULER_API:-http://127.0.0.1:10082}"
 TOOLS="$( dirname "$( realpath "${BASH_SOURCE[0]}" )" )"
 source <( sed -n '/^AsanTypeAwk()/,/^}/p;/^ObjectiveSignature()/,/^}/p;/^FuzzerLogDir()/,/^}/p;/^ArchivedFuzzerLogDir()/,/^}/p;/^FuzzerRecords()/,/^}/p;/^FuzzerRecordsOf()/,/^}/p;/^FuzzerVerdict()/,/^}/p;/^FuzzerVerdicts()/,/^}/p;/^FuzzerExcerpt()/,/^}/p;/^NotTargetedJSON()/,/^}/p;/^FuzzerTimeoutMs()/,/^}/p;/^ReplayStamp()/,/^}/p;/^ReplayTimed()/,/^}/p;/^ReplayMsOf()/,/^}/p;/^ReplayPastLimit()/,/^}/p;/^BinaryHasOutcome()/,/^}/p;/^ReplayConfirm()/,/^}/p' "${TOOLS}/../PR_common.sh" )
@@ -530,7 +530,7 @@ for page in "${OUT}"/live-[0-9]*.html; do
   grep -q '"pending_final": *true' "${OUT}/${id}.json" 2> /dev/null || rm -f "${page}" "${OUT}/live-${id}.json";
   # and its final report at once when its export is there and no --all run holds the lock (that run handles the
   # tasks without report first anyway), in the background: a few minutes instead of up to the next cron run
-  if [ -f "${PB_ROOT}/data/exports/${id}.zip" ] || [ -f "${PB_ROOT}/data/exports/Canceled/${id}.zip" ]; then
+  if [ -f "${PB_DATA}/exports/${id}.zip" ] || [ -f "${PB_DATA}/exports/Canceled/${id}.zip" ]; then
     ( flock -n 9 && bash "${TOOLS}/objectives_report.sh" "${id}" > /dev/null 2>&1 ) 9> "${OUT}/.report-all.lock" &
   fi
 done
@@ -562,7 +562,7 @@ mv "${OUT}/live.html.tmp" "${OUT}/live.html"
 
 # the button this script used to put on the scheduler board (its optional board/custom/header.html) is replaced by
 # the pill of the top bar: the header is emptied, if it was written by this script.
-HEADER="${PB_ROOT}/data/html/board/custom/header.html"
+HEADER="${PB_DATA}/html/board/custom/header.html"
 MARK='<!-- written by objectives_live.sh -->'
 if [ -s "${HEADER}" ] && grep -qF "${MARK}" "${HEADER}" && [ "$( cat "${HEADER}" )" != "${MARK}" ]; then
   echo "${MARK}" > "${HEADER}.tmp" && mv "${HEADER}.tmp" "${HEADER}";

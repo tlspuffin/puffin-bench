@@ -1,6 +1,6 @@
 #!/bin/bash
 # check_verdicts_test.sh: tools/check_verdicts.py, the cron's cross-check of the pages and tools on the Vuln runs, on
-# reports made here (PB_ROOT a scratch root: no summary, no Runs record):
+# reports made here (PB_DATA the data directory of a scratch root: no summary, no Runs record):
 #   - a run whose job scripts did not see the expected bug, which the report finds and counts untimed (the pages say why):
 #     explained, counted apart, exit status 0 (else every pass fails on the same old runs);
 #   - a run the job scripts found it in and the report not, or one they did not see it in that the report counts with
@@ -26,7 +26,7 @@ Case() {
 }
 Check() { # <what> <expected status> <expected pattern of the summary> <root> [<pattern of a line>]
   local out status=0
-  out=$( PB_ROOT="$4" python3 -I "${here}/../tools/check_verdicts.py" --explained ) || status=$?
+  out=$( PB_DATA="$4/data" python3 -I "${here}/../tools/check_verdicts.py" --explained ) || status=$?
   if [ "${status}" -eq "$2" ] && grep -qE "$3" <<< "${out}" && { [ -z "${5:-}" ] || grep -qE "$5" <<< "${out}"; }; then
     echo "ok   $1"
   else

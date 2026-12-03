@@ -5,7 +5,7 @@
 # of the builder's files changed). The catalogues and the answer of git_restapi are given (cached files; git_restapi not asked).
 set -euo pipefail
 here=$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )
-qjs="${1:-/srv/puffin-bench/data/tools/qjs}"
+qjs="${1:-${PB_DATA:-/srv/puffin-bench/data}/tools/qjs}"
 [ -x "${qjs}" ] || { echo "SKIP: no qjs at ${qjs}"; exit 0; }
 command -v unzip > /dev/null || { echo "SKIP: no unzip"; exit 0; }
 work=$( mktemp -d ); trap 'rm -rf "${work}"' EXIT
@@ -41,7 +41,7 @@ with zipfile.ZipFile(f'{d}/{task}.zip', 'w') as z:
     z.writestr('artefacts/summary.json', json.dumps({'libraries': {'WolfSSL': {'cli': cli, 'data': [{'id': 0, 'state': 'success'}]}}}))
 PY
 touch -d '-1 hour' "${root}/data/exports/${task}.json" "${root}/data/exports/${task}.zip"
-all() { PB_ROOT="${root}" PB_GIT_RESTAPI=http://127.0.0.1:9 PB_PUBLIC_URL=http://h PB_BOARD_URL=http://h \
+all() { PB_DATA="${root}/data" PB_GIT_RESTAPI=http://127.0.0.1:9 PB_PUBLIC_URL=http://h PB_BOARD_URL=http://h \
           bash "${here}/../tools/objectives_report.sh" --all > "${work}/all.log" 2>&1 || true; }
 latest "${a}"; all
 check 'a commit without catalogue: its report read against the latest one, A' \

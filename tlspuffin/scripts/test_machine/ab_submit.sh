@@ -7,16 +7,16 @@
 # Task ids are appended to ~/ab-<commit>/tasks.txt ("A|B <pair> <task id>"); analyse with ab_report.py.
 #
 # Usage: bash ab_submit.sh <commit> [pairs (default 6)] [COMPAT_DISABLE of B (default all)]
-#   PB_ROOT  install root (default /srv/puffin-bench), PB_API (default http://127.0.0.1:10082/api)
+#   PB_DATA  data directory of the installation (default /srv/puffin-bench/data), PB_API (default http://127.0.0.1:10082/api)
 
 set -euo pipefail
 
 COMMIT="${1:?Usage: $0 <commit> [pairs] [compat_disable]}"
 PAIRS="${2:-6}"
 DISABLE="${3:-all}"
-PB_ROOT="${PB_ROOT:-/srv/puffin-bench}"
+PB_DATA="${PB_DATA:-/srv/puffin-bench/data}"
 PB_API="${PB_API:-http://127.0.0.1:10082/api}"
-JOBS="${PB_ROOT}/data/html/jobsscripts/tlspuffin"
+JOBS="${PB_DATA}/html/jobsscripts/tlspuffin"
 OUT="${HOME}/ab-${COMMIT:0:9}"
 mkdir -p "${OUT}"
 

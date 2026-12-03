@@ -4,7 +4,7 @@
 # vocabulary, documented as the pages say it. On a difference: the diff, and how to update the guide.
 set -euo pipefail
 here=$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )
-qjs="${1:-/srv/puffin-bench/data/tools/qjs}"
+qjs="${1:-${PB_DATA:-/srv/puffin-bench/data}/tools/qjs}"
 [ -x "${qjs}" ] || { echo "SKIP: no qjs at ${qjs}"; exit 0; }
 guide="${here}/../../../tlspuffin_user_guide.md"
 work=$( mktemp -d ); trap 'rm -rf "${work}"' EXIT

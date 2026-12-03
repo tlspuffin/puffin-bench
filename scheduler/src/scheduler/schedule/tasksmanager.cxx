@@ -59,11 +59,21 @@ ns_Schedule::Task* ns_Schedule::TasksManager::CreateTask(
     std::map<std::string, std::string> md5;
     md5["."] = MD5(functions);
 
+    std::string canonicalinDataPath = std::filesystem::weakly_canonical(inDataPath).string();
+    if (canonicalinDataPath.back() != std::filesystem::path::preferred_separator) {
+      canonicalinDataPath += std::filesystem::path::preferred_separator;
+    }
     for(auto const& file: files) {
       std::filesystem::path filename = inDataPath / file.first;
+      std::string canonicalFilename = std::filesystem::weakly_canonical(filename).string();
+      if (canonicalFilename.find(canonicalinDataPath) != 0) {
+        throw std::runtime_error("File path " + canonicalFilename + 
+            " is outside of the task data folder " + canonicalinDataPath);
+      }
+
       std::ofstream ofs(filename, std::ios::trunc | std::ios::binary);
       if (!ofs.is_open()) {
-        throw std::runtime_error("Unable to create functions file: " + filename.string() + 
+        throw std::runtime_error("Unable to create file: " + filename.string() + 
             " : " + strerror(errno));
       }
       ofs.write(reinterpret_cast<const char*>(file.second.data()), file.second.size());
@@ -78,7 +88,7 @@ ns_Schedule::Task* ns_Schedule::TasksManager::CreateTask(
     md5["#"] = MD5(idMD5);
 
     task = new ns_Schedule::Task(
-        task_id, name, rootJSON, inDataPath, functionsFile, config_.toolsPath_, 
+        task_id, name, rootJSON, inDataPath, functionsFile, files, config_.toolsPath_, 
         config_.runPath_, config_.monitorsPath_ , config_.publishers_, args, 
         user, jobType, md5, config_.apiURL_, schedule);
   } catch(std::exception const& e) {

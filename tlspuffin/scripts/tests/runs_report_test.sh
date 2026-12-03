@@ -11,7 +11,7 @@
 set -euo pipefail
 here=$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )
 work=$( mktemp -d ); trap 'rm -rf "${work}"' EXIT
-PB_ROOT="${work}" python3 -I - "${here}/../tools/runs_report.py" <<'PY'
+PB_DATA="${work}/data" python3 -I - "${here}/../tools/runs_report.py" <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location('runs_report', sys.argv[1])
 rr = importlib.util.module_from_spec(spec); spec.loader.exec_module(rr)

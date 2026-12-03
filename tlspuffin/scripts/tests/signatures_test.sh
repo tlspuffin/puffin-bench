@@ -9,7 +9,7 @@
 # qjs), which answers as the pages do; the installer installs both.
 set -euo pipefail
 here=$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )
-qjs="${1:-/srv/puffin-bench/data/tools/qjs}"
+qjs="${1:-${PB_DATA:-/srv/puffin-bench/data}/tools/qjs}"
 [ -x "${qjs}" ] || { echo "SKIP: no qjs at ${qjs}"; exit 0; }
 work=$( mktemp -d ); trap 'rm -rf "${work}"' EXIT
 fail=0
@@ -48,7 +48,7 @@ for (const [preset, t] of crashTargets) {
 }
 // the same on the stacks the bench recorded, when readable
 let recorded = null;
-try { recorded = JSON.parse(std.loadFile('/srv/puffin-bench/data/html/objectives/witness_frames.json')); } catch (error) {}
+try { recorded = JSON.parse(std.loadFile('${PB_DATA:-/srv/puffin-bench/data}/html/objectives/witness_frames.json')); } catch (error) {}
 for (const [preset, t] of crashTargets.filter(([, t]) => recorded?.[t.cve]?.frames)) {
   check(JSON.stringify(t.place) === JSON.stringify(PlaceOf([], recorded[t.cve].frames)), \`(live) \${preset}: its place is its witness's recorded stack\`);
 }

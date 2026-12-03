@@ -5,13 +5,13 @@
 # and compares the executions of an A/B pair. Writes the report to stdout.
 #
 # Usage: bash validation_report.sh <task id> ...
-#   PB_ROOT       install root (default /srv/puffin-bench)
+#   PB_DATA       data directory of the installation (default /srv/puffin-bench/data)
 #   PB_WAIT_MIN   minutes between checks while waiting (default 10)
 
 set -u
 
-PB_ROOT="${PB_ROOT:-/srv/puffin-bench}"
-E="${PB_ROOT}/data/exports"
+PB_DATA="${PB_DATA:-/srv/puffin-bench/data}"
+E="${PB_DATA}/exports"
 WAIT_MIN="${PB_WAIT_MIN:-10}"
 TASKS=( "$@" )
 (( ${#TASKS[@]} > 0 )) || { echo "Usage: $0 <task id> ..." >&2; exit 2; }

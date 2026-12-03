@@ -5,20 +5,20 @@
 # {"<category>/<type>": number of tasks}; data in /html/runs/<commit>-<category>-<type>.json).
 #
 # Read-only on the publisher's storage (<storage>/<category>/<commit>/<type>/<task>.json and .zip); the metrics of a
-# task never change: computed once, kept in <PB_ROOT>/data/runs-cache/<task>.json. Meant to run from cron on core 0 at
+# task never change: computed once, kept in <PB_DATA>/runs-cache/<task>.json. Meant to run from cron on core 0 at
 # idle priority (objectives_report.sh --all calls it):
 #   python3 -I runs_report.py [--all | <commit> ...]
-#   PB_ROOT  install root (default /srv/puffin-bench)
+#   PB_DATA  data directory (default /srv/puffin-bench/data)
 #
 # puffin-bench version of a task: the job scripts' commit it recorded (runs since 2026-10-07, bench.jobscripts),
 # else the md5 of its job script (task.md5["."]) matched to a commit of the checkout's history (cat of the files
 # build.sh joins), else unknown; and the deployed version it recorded (bench.commit, runs since 2026-10-06).
-import os, sys, json, re, zipfile, gzip, hashlib, subprocess, statistics, datetime, shutil, itertools, math
+import os, sys, json, re, zipfile, zlib, hashlib, subprocess, statistics, datetime, shutil, itertools, math
 
-PB_ROOT = os.environ.get('PB_ROOT', '/srv/puffin-bench')
-STORAGE = f'{PB_ROOT}/data/publisher/tlspuffin'
-OUT = f'{PB_ROOT}/data/html/runs'
-CACHE = f'{PB_ROOT}/data/runs-cache'
+PB_DATA = os.environ.get('PB_DATA', '/srv/puffin-bench/data')
+STORAGE = f'{PB_DATA}/publisher/tlspuffin'
+OUT = f'{PB_DATA}/html/runs'
+CACHE = f'{PB_DATA}/runs-cache'
 HERE = os.path.dirname(os.path.realpath(__file__))
 CHECKOUT = os.path.realpath(f'{HERE}/../../..')
 CACHE_VERSION = 11
@@ -95,6 +95,22 @@ def snapshots(text):
 def mean(xs):
     return statistics.mean(xs) if xs else None
 
+def run_entries(info):
+    """the runs of a library in a summary, one entry each: older summaries list every run twice (the entry with an
+    end-of-run summary is kept); entries without an id are kept as they are"""
+    def ended(d):
+        g = (d.get('global') or [{}])[0]
+        return ((g.get('t0') or {}).get('time') or {}).get('secs_since_epoch') is not None
+    out, at = [], {}
+    for d in info.get('data') or []:
+        a = d.get('id')
+        if a is None:
+            out.append(d)
+        elif a not in at:
+            at[a] = len(out); out.append(d)
+        elif ended(d) and not ended(out[at[a]]):
+            out[at[a]] = d
+    return out
 
 def perf_metrics(z, summary):
     """per library: values per client (as Results: coverage %, corpus, total execs, plus execs/s, successful executions %
@@ -102,9 +118,9 @@ def perf_metrics(z, summary):
     out = {}
     names = set(z.namelist())
     for lib, info in (summary.get('libraries') or {}).items():
-        v = {'runs': 0, 'runs_total': len(info.get('data') or []), 'coverage': [], 'corpus': [], 'execs': [], 'execs_s': [],
+        v = {'runs': 0, 'runs_total': len(run_entries(info)), 'coverage': [], 'corpus': [], 'execs': [], 'execs_s': [],
              'success': [], 'coverage_10min': [], 'per_run': {}}
-        for d in info.get('data') or []:
+        for d in run_entries(info) or []:
             if d.get('state') != 'success':
                 continue
             v['runs'] += 1
@@ -190,6 +206,12 @@ def fuzzer_logs(z, lib, a):
     return (logs(f'artefacts/{lib}/{a}-log/')
             or logs(f'artefacts/{lib}/{a}-log_root/') + [n for n in z.namelist() if n == f'artefacts/{lib}/{a}-tlspuffin.log'])
 
+def Gunzip(data):
+    """the bytes of a gzip file as far as they go: a log rotated while its run was killed can end early"""
+    try:
+        return zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data)
+    except zlib.error:
+        return b''
 
 def log_events(z, names, claims):
     """times (ms) of the claims set apart (claims) and of the crashes in the fuzzer's logs of a run (names)"""
@@ -197,7 +219,7 @@ def log_events(z, names, claims):
     for name in names:
         data = z.read(name)
         if name.endswith('.gz'):
-            data = gzip.decompress(data)
+            data = Gunzip(data)
         for line in data.decode('utf-8', 'replace').splitlines():
             m = TS.match(line)
             if not m:
@@ -239,7 +261,7 @@ def vuln_metrics(z, summary, report, targets, vendors):
     for lib, info in (summary.get('libraries') or {}).items():
         runs = []
         monitors = set()
-        for d in info.get('data') or []:
+        for d in run_entries(info) or []:
             a = d.get('id'); g = (d.get('global') or [{}])[0]
             t0 = ((g.get('t0') or {}).get('time') or {}).get('secs_since_epoch')
             end = ((g.get('tEnd') or {}).get('time') or {}).get('secs_since_epoch')
@@ -304,7 +326,7 @@ def task_record(path_json, ctype, md5table, targets):
     cache = f'{CACHE}/{tid}.json'
     zpath = path_json[:-5] + '.zip'
     stamp = [CACHE_VERSION, os.path.getmtime(path_json), os.path.getmtime(zpath) if os.path.exists(zpath) else 0]
-    report = f'{PB_ROOT}/data/html/objectives/{tid}.json'
+    report = f'{PB_DATA}/html/objectives/{tid}.json'
     if ctype == 'Vuln':
         stamp.append(os.path.getmtime(report) if os.path.exists(report) else 0)
         # an edit of the expected bugs or of the claims set apart counts again
@@ -313,7 +335,7 @@ def task_record(path_json, ctype, md5table, targets):
         rec = json.load(open(cache))
         if rec.get('stamp') == stamp:
             return rec
-    task = json.load(open(path_json)).get('task') or {}
+    task = json.load(open(path_json, encoding='utf-8', errors='replace')).get('task') or {}
     steps = steps_of(task)
     times = [t for s in steps for t in (s.get('time_points_ms') or []) if t]
     args = {a.get('key'): a.get('value') for a in (task.get('args') or []) if isinstance(a, dict)}
@@ -331,7 +353,7 @@ def task_record(path_json, ctype, md5table, targets):
     if os.path.exists(zpath):
         z = zipfile.ZipFile(zpath)
         if 'artefacts/summary.json' in z.namelist():
-            summary = json.loads(z.read('artefacts/summary.json'))
+            summary = json.loads(z.read('artefacts/summary.json').decode('utf-8', 'replace'))
             bench = next((l.get('bench') for l in (summary.get('libraries') or {}).values() if l.get('bench')), None)
             # what each library built (for the comparability of two tasks) and the machine load of the runs (since 2026-10-07)
             rec['builds'] = {}
@@ -349,7 +371,7 @@ def task_record(path_json, ctype, md5table, targets):
                     rec['cpus'][lib] = {'smt': cpus['smt'], 'shared': (cpus.get('shared_twins') or 0) > 0, 'nodes': len(cpus.get('nodes') or [])}
                 # per core of the machine: only from runs that recorded its cores (cores_of, since 2026-10-09; the
                 # earlier ones have the cores of the step, which gives a load several times too high)
-                loads = [(d.get('load') or {}) for d in info.get('data') or [] if (d.get('load') or {}).get('cores_of') == 'machine']
+                loads = [(d.get('load') or {}) for d in run_entries(info) or [] if (d.get('load') or {}).get('cores_of') == 'machine']
                 if loads:
                     rec['load'][lib] = round(statistics.mean(l['mean'] / max(1, l.get('cores') or 1) for l in loads), 3)
             if bench:
@@ -420,7 +442,7 @@ def ancestors_with_data(commits):
     """for each commit, its nearest ancestor among the given ones (git ancestry in the bench's clone of tlspuffin,
     read-only): {commit: (ancestor, number of commits between, git rev-list --count ancestor..commit)}; cached per
     pair"""
-    repo = f'{PB_ROOT}/data/repo/tlspuffin/repo'
+    repo = f'{PB_DATA}/repo/tlspuffin/repo'
     path = f'{CACHE}/ancestry.json'
     cache = json.load(open(path)) if os.path.exists(path) else {}
     def run(*a):
@@ -450,7 +472,7 @@ def bench_times(groups, repo=None):
     its custom benchmarks (/html/runs/bench_times.json): {source, bugs: {<experiment, the bug's alias>: {median_s,
     found, runs, commit, date, task, job, cores, budget_s, asan}}}; median_s of the attempts that found the bug (null:
     none); asan: whether that build had ASan (the run's record; null: not recorded)"""
-    repo = repo or os.environ.get('PB_TLSPUFFIN_REPO', f'{PB_ROOT}/data/repo/tlspuffin/repo')
+    repo = repo or os.environ.get('PB_TLSPUFFIN_REPO', f'{PB_DATA}/repo/tlspuffin/repo')
     dates = {}
     def date(commit):
         """(committer time in seconds since the epoch, to order; ISO 8601, to show)"""
@@ -506,13 +528,13 @@ def load_warning():
     """the difference of machine load per core above which two tasks are not comparable: load_warning of the deployed
     publisher/regression_floors.json (edited on the machine), else 0.25"""
     try:
-        return float(json.load(open(f'{PB_ROOT}/data/html/publisher/regression_floors.json')).get('load_warning', 0.25))
+        return float(json.load(open(f'{PB_DATA}/html/publisher/regression_floors.json')).get('load_warning', 0.25))
     except (OSError, ValueError, TypeError, AttributeError):
         return 0.25
 
 
 COMPAT_SCRIPT = f'{CHECKOUT}/tlspuffin/scripts/PR_compat.sh'
-TLSPUFFIN_REPO = f'{PB_ROOT}/data/repo/tlspuffin/repo'
+TLSPUFFIN_REPO = f'{PB_DATA}/repo/tlspuffin/repo'
 # the tasks shown on Results that ran without a compat rule their commit gets today (rules_today), for runs_report.py
 # to list (stale_rules.json): what to run again
 STALE = []
@@ -741,7 +763,16 @@ def main():
                 files = sorted(f for f in os.listdir(tdir) if re.fullmatch(r'\d+\.json', f)) if os.path.isdir(tdir) else []
                 if not files:
                     continue
-                tasks = [task_record(f'{tdir}/{f}', ctype, md5table, targets) for f in files]
+                tasks = []
+                for f in files:
+                    # a task whose archive cannot be read (damaged, written by an old version) is left out of the Runs
+                    # page with a line in the log, instead of stopping the whole page
+                    try:
+                        tasks.append(task_record(f'{tdir}/{f}', ctype, md5table, targets))
+                    except Exception as error:
+                        print(f'runs_report: {tdir}/{f} left out: {type(error).__name__}: {error}', file=sys.stderr)
+                if not tasks:
+                    continue
                 tasks.sort(key=lambda t: t.get('start') or 0)
                 for t in tasks:
                     page_record(t)

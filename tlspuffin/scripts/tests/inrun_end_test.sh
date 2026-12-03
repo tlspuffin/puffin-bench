@@ -58,7 +58,7 @@ check 'its summary: not confirmed by validation' "$( RunConfirmation )" ''
 # validation cannot tell, the target's place known (its witness's stack recorded when the validation was prepared): the
 # fuzzer's record ends the run only at that place; a crash of its type elsewhere is another bug, the run goes on (F1 of
 # the audit of 2026-11-16, as the report counts it)
-qjs="${QJS:-/srv/puffin-bench/data/tools/qjs}"
+qjs="${QJS:-${PB_DATA:-/srv/puffin-bench/data}/tools/qjs}"
 if [ -x "${qjs}" ]; then
   mkdir -p "${work}/full/tools" "${work}/full/html/common" && ln -s "${qjs}" "${work}/full/tools/qjs" &&
     command cp -r "${here}/../../data/tools/js" "${work}/full/tools/js" && command cp -f "${here}/../../data/html/common/signatures.js" "${work}/full/html/common/"
@@ -86,7 +86,7 @@ if [ -x "${qjs}" ]; then
 fi
 
 # Vuln group A: BUF recognised by its place (vuln_targets.json), the tools without html/common beside them
-qjs="${QJS:-/srv/puffin-bench/data/tools/qjs}"
+qjs="${QJS:-${PB_DATA:-/srv/puffin-bench/data}/tools/qjs}"
 if [ -x "${qjs}" ]; then
   mkdir -p "${work}/lone/tools" && ln -s "${qjs}" "${work}/lone/tools/qjs" && command cp -r "${here}/../../data/tools/js" "${work}/lone/tools/js"
   export THEJOB_TOOLS_PATH="${work}/lone/tools"

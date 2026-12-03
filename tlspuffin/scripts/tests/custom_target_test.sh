@@ -17,7 +17,7 @@ clone="${1:?usage: custom_target_test.sh <tlspuffin clone> [<commit>]}"; commit=
 # shellcheck source=../PR_common.sh
 source "${here}/../PR_common.sh"
 # the bench's tools as installed (<data>/tools/{qjs,js} beside <data>/html/common): what HasPlace runs
-qjs="${QJS:-/srv/puffin-bench/data/tools/qjs}"
+qjs="${QJS:-${PB_DATA:-/srv/puffin-bench/data}/tools/qjs}"
 [ -x "${qjs}" ] || { echo "SKIP: no qjs at ${qjs}"; exit 0; }
 data=$( mktemp -d ); trap 'rm -rf "${data}"' EXIT
 mkdir -p "${data}/tools" "${data}/html" && ln -s "${qjs}" "${data}/tools/qjs" &&

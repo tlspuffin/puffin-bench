@@ -7,7 +7,7 @@
 # (nothing).
 set -euo pipefail
 here=$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )
-file="${1:-}"; qjs="${2:-/srv/puffin-bench/data/tools/qjs}"
+file="${1:-}"; qjs="${2:-${PB_DATA:-/srv/puffin-bench/data}/tools/qjs}"
 [ -x "${qjs}" ] || { echo "SKIP: no qjs at ${qjs}"; exit 0; }
 work=$( mktemp -d ); trap 'rm -rf "${work}"' EXIT
 if [ -z "${file}" ]; then

@@ -13,15 +13,15 @@
 #        bash objectives_report.sh --all     tasks with objectives whose page is missing or outdated (cron job)
 # Each page gives, per library, what was built (harness and library version, see BuildDescription in PR_common.sh)
 # and whether ASAN was active.
-#   PB_ROOT        install root (default /srv/puffin-bench)
+#   PB_DATA        data directory (default /srv/puffin-bench/data)
 #   PB_PUBLIC_URL  base URL of the publisher (default http://<host>:10083)
 #   PB_BOARD_URL   base URL of the scheduler board (default http://<host>:10082)
 
 set -u
-PB_ROOT="${PB_ROOT:-/srv/puffin-bench}"
+PB_DATA="${PB_DATA:-/srv/puffin-bench/data}"
 URL="${PB_PUBLIC_URL:-http://$( hostname -f 2> /dev/null || hostname ):10083}"
 BOARD_URL="${PB_BOARD_URL:-http://$( hostname -f 2> /dev/null || hostname ):10082}"
-OUT="${PB_ROOT}/data/html/objectives"
+OUT="${PB_DATA}/html/objectives"
 # traces of each group of objectives kept next to its page, for download (<task>-traces/<library>/<run>/)
 TRACES_PER_GROUP=50
 SCRIPTS="$( cd "$( dirname "$( realpath "${BASH_SOURCE[0]}" )" )/.." && pwd )"
@@ -38,7 +38,7 @@ mkdir -p "${OUT}" || exit 1
 # a task, a copy of its json also sits in exports/<id>/ and its zip is not written yet)
 TaskFile() {
   local d;
-  for d in "${PB_ROOT}/data/exports" "${PB_ROOT}/data/exports/Canceled"; do
+  for d in "${PB_DATA}/exports" "${PB_DATA}/exports/Canceled"; do
     [ -f "${d}/$1.json" ] && [ -f "${d}/$1.zip" ] && { echo "${d}/$1.json"; return; }
   done
 }
@@ -331,8 +331,8 @@ EOF_HTML
 # --all: every exported task with objective traces whose page is missing or older than its export or than this
 # script (for a cron job: an update of the page format rewrites every page once)
 AllTasks() {
-  local J id first latest="${PB_ROOT}/data/catalogue-cache/latest.txt";
-  find -L "${PB_ROOT}/data/exports" "${PB_ROOT}/data/exports/Canceled" -maxdepth 1 -name '*.json' 2> /dev/null |
+  local J id first latest="${PB_DATA}/catalogue-cache/latest.txt";
+  find -L "${PB_DATA}/exports" "${PB_DATA}/exports/Canceled" -maxdepth 1 -name '*.json' 2> /dev/null |
   grep -E '/[0-9]+\.json$' |
   while read -r J; do
     id=$( basename "${J}" .json );
@@ -371,14 +371,14 @@ AllTasks() {
 # none when no export is found at all (the publisher's storage not mounted: every report would go).
 RemoveOrphans() {
   local f id;
-  find -L "${PB_ROOT}/data/exports" "${PB_ROOT}/data/exports/Canceled" -maxdepth 1 -name '*.json' 2> /dev/null |
+  find -L "${PB_DATA}/exports" "${PB_DATA}/exports/Canceled" -maxdepth 1 -name '*.json' 2> /dev/null |
       grep -qE '/[0-9]+\.json$' || { echo "$( date '+%F %T' ) no export found: no report removed" >&2; return 0; };
   for f in "${OUT}"/[0-9]*.json; do
     [ -e "${f}" ] || continue;
     id=$( basename "${f}" .json );
     [[ "${id}" =~ ^[0-9]+$ ]] || continue;
     [ -n "$( TaskFile "${id}" )" ] && continue;
-    [ -e "${PB_ROOT}/data/exports/${id}" ] && continue;
+    [ -e "${PB_DATA}/exports/${id}" ] && continue;
     grep -q '"pending_final": *true' "${f}" 2> /dev/null && continue;
     rm -rf "${OUT:?}/${id}.json" "${OUT:?}/${id}.html" "${OUT:?}/${id}-traces" "${OUT:?}/${id}-traces.new" || return 1;
     echo "$( date '+%F %T' ) ${id}: its task's export is gone (the task deleted): its report removed";
@@ -390,7 +390,7 @@ RemoveOrphans() {
 # objectives and whose export still exists. Rewritten on every call; a file whose entries
 # were not written by this script is left alone.
 TaskLinks() {
-  local links="${PB_ROOT}/data/html/board/custom/tlspuffin/task_links.json";
+  local links="${PB_DATA}/html/board/custom/tlspuffin/task_links.json";
   [ -d "$( dirname "${links}" )" ] || return 0;
   if [ -s "${links}" ] && ! jq -e 'all(.[][]; .source == "objectives_report")' "${links}" > /dev/null 2>&1; then
     echo "${links}: not written by this script, left alone" >&2;
@@ -438,7 +438,7 @@ TaskLinks() {
 # when the commit has none
 CatalogueFile() {
   local commit="$1"; [[ "${commit}" =~ ^[0-9a-f]{7,40}$ ]] || return 0;
-  local dir="${PB_ROOT}/data/catalogue-cache"; local file="${dir}/${commit}.json";
+  local dir="${PB_DATA}/catalogue-cache"; local file="${dir}/${commit}.json";
   if [ ! -s "${file}" ]; then
     mkdir -p "${dir}" || return 0;
     curl -sf --max-time 30 "${PB_GIT_RESTAPI:-http://127.0.0.1:10081}/api/git/catalogue/tlspuffin/${commit}" > "${file}.tmp" 2> /dev/null &&
@@ -451,7 +451,7 @@ CatalogueFile() {
 # LatestCatalogue: the commit of the newest catalogue: dev's, else (until tlspuffin's catalogue is merged) that of the
 # open pull request updated last that has one, as the Bugs reference shows it; cached an hour; nothing when none
 LatestCatalogue() {
-  local api="${PB_GIT_RESTAPI:-http://127.0.0.1:10081}" latest="${PB_ROOT}/data/catalogue-cache/latest.txt" commit='' c;
+  local api="${PB_GIT_RESTAPI:-http://127.0.0.1:10081}" latest="${PB_DATA}/catalogue-cache/latest.txt" commit='' c;
   # latest.checked: when git_restapi was last asked (the hour of the cache); latest.txt: the commit, written only when it
   # changes, its date when the latest catalogue changed (AllTasks makes again the reports read against it)
   local checked="${latest%.txt}.checked";
@@ -475,7 +475,7 @@ LatestCatalogue() {
 # lacks the fix, false when it contains it }, from git in the clone of git_restapi (PB_TLSPUFFIN_REPO, read only); a
 # commit or a fix git does not know is left out (not decided: not recognised)
 CommitAffected() {
-  local commit="$1" catalogue="$2" repo="${PB_TLSPUFFIN_REPO:-${PB_ROOT}/data/repo/tlspuffin/repo}" out='{}' id fix value;
+  local commit="$1" catalogue="$2" repo="${PB_TLSPUFFIN_REPO:-${PB_DATA}/repo/tlspuffin/repo}" out='{}' id fix value;
   if [[ "${commit}" =~ ^[0-9a-f]{7,40}$ ]] && [ -s "${catalogue}" ] && [ -d "${repo}" ] && git -C "${repo}" cat-file -e "${commit}^{commit}" 2> /dev/null; then
     while IFS=$'\t' read -r id fix; do
       git -C "${repo}" cat-file -e "${fix}^{commit}" 2> /dev/null || continue;
@@ -502,10 +502,10 @@ Verdicts() {
   # the stacks of the witnesses as the Bugs reference and the launcher have them (witness_frames.json, published below
   # by --all: the newest validation's, else those computed once), else those computed once: one place per bug
   local frames="${OUT}/witness_frames.json";
-  [ -s "${frames}" ] || frames="${PB_ROOT}/data/catalogue-cache/witness_frames.json";
+  [ -s "${frames}" ] || frames="${PB_DATA}/catalogue-cache/witness_frames.json";
   PB_CATALOGUE_LATEST="${latest}" PB_WITNESS_FRAMES="$( [ -r "${frames}" ] && echo "${frames}" )" \
   PB_COMMIT_AFFECTED="$( CommitAffected "$( jq -r '.commit // empty' "$1" 2> /dev/null )" "${catalogue}" )" \
-    "${PB_ROOT}/data/tools/qjs" --std -m "${SCRIPTS}/tools/report_verdicts.js" "$1" ${catalogue:+"${catalogue}"};
+    "${PB_DATA}/tools/qjs" --std -m "${SCRIPTS}/tools/report_verdicts.js" "$1" ${catalogue:+"${catalogue}"};
 }
 
 [ "${1:-}" == "--render" ] && { Render "$2" "$3"; exit $?; }
@@ -526,14 +526,14 @@ for t in "${tasks[@]}"; do Report "${t}" || status=1; done
 [ "$1" == "--all" ] && { RemoveOrphans || status=1; };
 TaskLinks || status=1;
 # the registry of the bugs found so far, per library (🚨 new bug on the pages): known_bugs.json
-if [ "$1" == "--all" ] && [ -x "${PB_ROOT}/data/tools/qjs" ]; then
-  "${PB_ROOT}/data/tools/qjs" --std -m "${SCRIPTS}/tools/known_bugs.js" "${OUT}" > /dev/null || status=1;
+if [ "$1" == "--all" ] && [ -x "${PB_DATA}/tools/qjs" ]; then
+  "${PB_DATA}/tools/qjs" --std -m "${SCRIPTS}/tools/known_bugs.js" "${OUT}" > /dev/null || status=1;
 fi
 # the stacks of the bugs' witnesses, for the Bugs reference (next to the reports, served by the publisher):
 # witness_frames.json { <ID>: { frames, from } }, the newest validation that recorded it (its task), else the stacks
 # computed once (tools/witness_stacks.py)
 if [ "$1" == "--all" ]; then
-  stacks="${PB_ROOT}/data/catalogue-cache/witness_frames.json";
+  stacks="${PB_DATA}/catalogue-cache/witness_frames.json";
   { for f in "${OUT}"/[0-9]*.json; do
       jq -c '.task as $t | [.libraries[]?.validation?.entries // {} | to_entries[] | select(((.value.witness_frames // []) | length > 0) and .value.witness_frames_once != true)
              | { id: .key, frames: .value.witness_frames, from: "the validation of task \($t)", task: $t }] | .[]' "${f}" 2> /dev/null;
@@ -552,9 +552,9 @@ if [ "$1" == "--all" ]; then
 fi
 # the runs of each commit (Results' "🕘 N runs", /html/runs/): after the reports, which give the Vuln bugs
 if [ "$1" == "--all" ]; then
-  PB_ROOT="${PB_ROOT}" python3 -I "${SCRIPTS}/tools/runs_report.py" --all > /dev/null || status=1;
+  PB_DATA="${PB_DATA}" python3 -I "${SCRIPTS}/tools/runs_report.py" --all > /dev/null || status=1;
   # every page and tool tells the same about the Vuln runs (Results, the reports, history, the Runs page): the
   # differences in the log of the cron job
-  PB_ROOT="${PB_ROOT}" python3 -I "${SCRIPTS}/tools/check_verdicts.py" || status=1;
+  PB_DATA="${PB_DATA}" python3 -I "${SCRIPTS}/tools/check_verdicts.py" || status=1;
 fi
 exit ${status}

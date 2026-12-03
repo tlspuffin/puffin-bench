@@ -220,7 +220,8 @@ void ns_Server::RequestHandlerFiles::handleRequest(Poco::Net::HTTPServerRequest&
     // e.g. plotly) and the bench's shared page scripts (board/…, e.g. the navigation
     // bar) sit alongside it under html/. Requests for the latter resolve to that
     // shared copy so every protocol serves the same bundle.
-    bool const shared = (assetRel.rfind("third-party/", 0) == 0) || (assetRel.rfind("board/", 0) == 0);
+    bool const shared = (assetRel.rfind("third-party/", 0) == 0) || (assetRel.rfind("board/", 0) == 0) || 
+        (assetRel.rfind("common/", 0) == 0);
     std::filesystem::path filename =
         shared
             ? config_->html_ / assetRel

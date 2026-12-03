@@ -100,7 +100,7 @@ check 'a witness stack with function names: kept' \
   '[ "$( ValidationWitnessFrames "${work}/sym.json" /srv/cache/validation-0c00 )" == "[\"RefineSuites\",\"CheckPreSharedKeys\",\"DoTls13ClientHello\"]" ]'
 # in-run, a target without patch at this version named by its signature only (U, a crash): the experiment ends on it
 # only when the execution's stack has its place, that of its witness's stack; not known: the fuzzer's record
-qjs="${QJS:-/srv/puffin-bench/data/tools/qjs}"
+qjs="${QJS:-${PB_DATA:-/srv/puffin-bench/data}/tools/qjs}"
 if [ -x "${qjs}" ]; then
   mkdir -p "${work}/install/tools" "${work}/install/html" && ln -s "${qjs}" "${work}/install/tools/qjs"
   command cp -r "${here}/../../data/tools/js" "${work}/install/tools/js" && command cp -r "${here}/../../data/html/common" "${work}/install/html/common"

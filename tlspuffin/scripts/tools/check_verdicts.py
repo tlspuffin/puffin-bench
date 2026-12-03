@@ -14,8 +14,8 @@ see the expected bug", or its timeout), its time to find left out. Those runs ar
 the exit status: else every pass fails on the same old runs and a new difference is one more line among them.
 
 Prints one line per difference, then a summary; exit status 1 when there is a difference. Run by objectives_report.sh
---all after the reports (its log: pb-objectives-cron.log), and by hand: PB_ROOT=/srv/puffin-bench python3 -I check_verdicts.py
-[--explained] (--explained: the explained runs too, one line each)
+--all after the reports (its log: pb-objectives-cron.log), and by hand: PB_DATA=/srv/puffin-bench/data python3 -I 
+check_verdicts.py [--explained] (--explained: the explained runs too, one line each)
 """
 import glob
 import json
@@ -23,16 +23,16 @@ import os
 import sys
 import zipfile
 
-PB_ROOT = os.environ.get('PB_ROOT', '/srv/puffin-bench')
-REPORTS = f'{PB_ROOT}/data/html/objectives'
-STORAGE = f'{PB_ROOT}/data/publisher'
-LINKS = f'{PB_ROOT}/data/html/board/custom/tlspuffin/task_links.json'
-CACHE = f'{PB_ROOT}/data/runs-cache'
+PB_DATA = os.environ.get('PB_DATA', '/srv/puffin-bench/data')
+REPORTS = f'{PB_DATA}/html/objectives'
+STORAGE = f'{PB_DATA}/publisher'
+LINKS = f'{PB_DATA}/html/board/custom/tlspuffin/task_links.json'
+CACHE = f'{PB_DATA}/runs-cache'
 
 
 def load(path):
     try:
-        with open(path) as f:
+        with open(path, encoding='utf-8', errors='replace') as f:
             return json.load(f)
     except (OSError, ValueError):
         return None
@@ -43,7 +43,7 @@ def summary_of(task):
     for z in glob.glob(f'{STORAGE}/*/*/*/*/{task}.zip'):
         try:
             with zipfile.ZipFile(z) as f:
-                return json.loads(f.read('artefacts/summary.json'))
+                return json.loads(f.read('artefacts/summary.json').decode('utf-8', 'replace'))
         except (OSError, KeyError, ValueError, zipfile.BadZipFile):
             return None
     return None

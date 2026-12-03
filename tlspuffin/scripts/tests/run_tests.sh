@@ -6,7 +6,8 @@
 # Environment:
 #   BUILD_DIR  the CMake build folder of the bench (default <bench>/build): the unit tests and the scheduler binary
 #   MK_VENDOR  mk_vendor of the clone (default <clone>/target/debug/mk_vendor), for custombench_test.sh
-#   QJS        QuickJS (default /srv/puffin-bench/data/tools/qjs), for attach_validation_test.sh
+#   QJS        QuickJS (default <PB_DATA>/tools/qjs, PB_DATA: the data directory of the installation, default
+#              /srv/puffin-bench/data), for attach_validation_test.sh
 # A test that lacks what it needs (Chrome, node, QuickJS, a binary) says SKIP. Exit status: 1 when a test failed.
 set -uo pipefail
 here=$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )
@@ -16,7 +17,7 @@ build=$( realpath -m "${BUILD_DIR:-${bench}/build}" )
 logs=$( mktemp -d ); trap 'rm -rf "${logs}"' EXIT
 failed=(); skipped=(); passed=0
 
-mk_vendor=$( realpath -m "${MK_VENDOR:-${clone}/target/debug/mk_vendor}" ); qjs=$( realpath -m "${QJS:-/srv/puffin-bench/data/tools/qjs}" )
+mk_vendor=$( realpath -m "${MK_VENDOR:-${clone}/target/debug/mk_vendor}" ); qjs=$( realpath -m "${QJS:-${PB_DATA:-/srv/puffin-bench/data}/tools/qjs}" )
 
 # Run <name> <command...>: the test run from a folder of its own (some write in theirs: testFilesRing), its output kept
 # for a failure, its verdict printed

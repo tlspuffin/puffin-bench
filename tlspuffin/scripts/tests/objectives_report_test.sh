@@ -1,6 +1,6 @@
 #!/bin/bash
 # objectives_report_test.sh [<qjs>]: tools/objectives_report.sh, the cron's report builder (Report), on a task made here
-# (its export and archive under a scratch PB_ROOT; git_restapi not asked: no catalogue):
+# (its export and archive under a scratch data directory, PB_DATA; git_restapi not asked: no catalogue):
 #   - the report: a run with its objectives grouped by signature (an ASan crash, a claim), its traces next to the page,
 #     its verdicts (report_verdicts.js, the pages' code), its page;
 #   - objectives beyond the replays, classified by the fuzzer's record: a claim record (no frames) keeps its fields
@@ -14,7 +14,7 @@
 #     export is found at all.
 set -euo pipefail
 here=$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )
-qjs="${1:-/srv/puffin-bench/data/tools/qjs}"
+qjs="${1:-${PB_DATA:-/srv/puffin-bench/data}/tools/qjs}"
 [ -x "${qjs}" ] || { echo "SKIP: no qjs at ${qjs}"; exit 0; }
 command -v unzip > /dev/null || { echo "SKIP: no unzip"; exit 0; }
 work=$( mktemp -d ); trap 'rm -rf "${work}"' EXIT
@@ -86,7 +86,7 @@ jq -n '{ commit: "cccccccccccccccccccccccccccccccccccccccc", format: "vulnerabil
 echo '{}' > "${root}/data/catalogue-cache/witness_frames.json"
 place='["AddPacketInfo","DoTls13HandShakeMsgType","DoTls13HandShakeMsg"]'
 jq -n --argjson f "${place}" '{ "CVE-2022-42905": { frames: ($f + ["ProcessReplyEx"]), from: "the validation of task 1" } }' > "${out}/witness_frames.json"
-build() { PATH="${work}/bin:${PATH}" PB_ROOT="${root}" PB_GIT_RESTAPI=http://127.0.0.1:9 PB_PUBLIC_URL=http://h PB_BOARD_URL=http://h \
+build() { PATH="${work}/bin:${PATH}" PB_DATA="${root}/data" PB_GIT_RESTAPI=http://127.0.0.1:9 PB_PUBLIC_URL=http://h PB_BOARD_URL=http://h \
             bash "${here}/../tools/objectives_report.sh" "${task}" > "${work}/build.log" 2>&1; }
 build || { echo "FAIL the report could not be made:"; cat "${work}/build.log"; exit 1; }
 report="${out}/${task}.json"
@@ -115,7 +115,7 @@ check 'the new report published whole: verdicts, groups, traces; nothing left be
    [ -z "$( find "${out}" -maxdepth 1 \( -name "*.tmp" -o -name "*.new" -o -name "*.old" \) )" ]'
 # --all: witness_frames.json replaced only when a stack changes, and the reports made again when it does (the export,
 # the data, dated before; the page is newer than all it is made from)
-all() { PATH="${work}/bin:${PATH}" PB_ROOT="${root}" PB_GIT_RESTAPI=http://127.0.0.1:9 PB_PUBLIC_URL=http://h PB_BOARD_URL=http://h \
+all() { PATH="${work}/bin:${PATH}" PB_DATA="${root}/data" PB_GIT_RESTAPI=http://127.0.0.1:9 PB_PUBLIC_URL=http://h PB_BOARD_URL=http://h \
           bash "${here}/../tools/objectives_report.sh" --all > "${work}/all.log" 2>&1; }
 touch -d '-1 hour' "${root}/data/exports/${task}.json" "${root}/data/exports/${task}.zip"
 all

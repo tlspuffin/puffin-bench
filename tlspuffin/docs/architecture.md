@@ -49,6 +49,17 @@ Two independent roots are used throughout: `<binpath>` (executables + service co
 └── users_data/{scheduler,vis_comparator}/    (per-user uploaded/private state)
 ```
 
+The objectives tools run by cron or a systemd timer (`scripts/tools/objectives_live.sh`, `objectives_report.sh --all`, which runs `runs_report.py` and `check_verdicts.py`) work on `<datapath>` only, given by the environment variable `PB_DATA` (default `/srv/puffin-bench/data`, the `<datapath>` of `--rootpath /srv/puffin-bench`): an install with another `--rootpath`, or with `--datapath` given separately, sets `PB_DATA` to its `<datapath>` in their cron lines or units. They also create there folders of their own, not made by the installer:
+
+```
+<datapath>/
+├── html/objectives/               (objectives pages and reports, live pages, known_bugs.json, witness_frames.json)
+├── html/runs/                     (the Runs page and its data: runs_report.py)
+├── objectives-live/               (state of objectives_live.sh between two calls)
+├── catalogue-cache/               (tlspuffin's catalogue per commit, the latest one, the witnesses' stacks)
+└── runs-cache/                    (metrics of each published task, computed once: runs_report.py; deletable)
+```
+
 `reserve_port` (see [components.md](components.md)) is the one embedded tool that is not one of the four sibling services — it is a small standalone TCP-port-reservation daemon used by the scheduler's job scripts, written to `<datapath>/tools/`.
 
 ## Embedded Resources

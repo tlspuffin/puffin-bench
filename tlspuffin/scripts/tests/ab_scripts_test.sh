@@ -10,7 +10,7 @@ fail=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
 mkdir -p "${work}/root/data/html/jobsscripts/tlspuffin" "${work}/home"
 command cp -f "${here}/../../data/html/jobsscripts/tlspuffin/PR_perf_cargo.json" "${work}/root/data/html/jobsscripts/tlspuffin/"
-HOME="${work}/home" PB_ROOT="${work}/root" PB_API=http://127.0.0.1:9/api bash "${here}/../test_machine/ab_submit.sh" 0123456789abcdef 1 > /dev/null 2>&1 || true
+HOME="${work}/home" PB_DATA="${work}/root/data" PB_API=http://127.0.0.1:9/api bash "${here}/../test_machine/ab_submit.sh" 0123456789abcdef 1 > /dev/null 2>&1 || true
 flow="${work}/home/ab-012345678/PR_perf_ab.json"
 check 'the A/B flow: one attempt in the group of the runs (TwinExperiment), the build untouched' \
   '[ "$( jq -c "[.flow[] | select(type == \"array\") | [([.[] | .step? // empty] | join(\",\")), .[0].configuration.nb_retry]]" "${flow}" )" == "$( jq -c "[.flow[] | select(type == \"array\") | [([.[] | .step? // empty] | join(\",\")), (if any(.[]; .step? == \"TwinExperiment\") then 1 else .[0].configuration.nb_retry end)]]" "${here}/../../data/html/jobsscripts/tlspuffin/PR_perf_cargo.json" )" ] &&
